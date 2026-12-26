@@ -81,10 +81,58 @@ struct RingConfig {
     std::size_t    prod_pref_far  = 0;                      // Producer far  prefetchw (0 = disabled)
     bool           burst_prime    = false;                  // Prime t+1..t+prefetch_dist on burst start
     bool           hugepages      = false;                  // Try 2MB MAP_HUGETLB for DynamicRing >= 64KB
+    bool           empty_lfence   = false;                  // Issue lfence on empty pop to prevent ROB load-queue flooding
+    std::size_t    cons_pref_far  = 0;                      // Consumer far prefetcht0 lookahead (0 = disabled)
+};
+
+/// Hardware latency parameters used to derive optimal SPSC prefetch depths via Little's Law.
+///
+/// Burst latency model (open-loop bursts of position k = 0, 1, ...):
+///   - Steady / burst head (k = 0):  L_steady = L_first = L_hop + L_harness
+///   - Burst message k:              L(k)     ~ L_first + k * T_pop   (when L_hop is hidden)
+///   - Mean / tail latency:          E[L]     ~ L_first + E[k] * T_pop
+///
+/// Optimal prefetch bounds (Little's Law):
+///   1. Consumer lookahead D (prefetch_dist):
+///        Lower bound (hide transfer miss):     D * T_pop  >= L_hop  => D >= ceil(L_hop / T_pop)
+///        Upper bound (don't overtake writer):  D * T_push <= L_hop  => D <= floor(L_hop / T_push)
+///      Values below D_lo stall every burst pop; values above D_hi steal unwritten slots into
+///      Shared state on burst start and steady traffic, causing S->M stalls on the producer.
+///   2. Producer near RFO lookahead P_near (prod_pref_near):
+///        P_near >= ceil(L_rfo / T_push)  and  P_near > D  (disjoint from consumer +1..+D on steady)
+///   3. Producer far RFO lookahead P_far (prod_pref_far):
+///        P_far  ~  ceil(3 * L_rfo / T_push)  (covers worst-case L3/RFO jitter during long bursts)
+/// Measured hardware/workload INPUTS to `RingPreset::FromLatencyModel(...)` (not derived constants).
+/// Defaults are empirical AMD Zen 2 same-CCX (shared-L3) measurements for a 48B message workload;
+/// pass your target CPU/topology's measured cycle counts (e.g., hop_cycles ~ 320, rfo_cycles ~ 300
+/// for cross-CCX) when tuning for a different machine or workload.
+struct RingLatencyModel {
+    std::size_t hop_cycles  = 195; ///< Measured 1-way core-to-core transfer latency L_hop (steady - harness).
+    std::size_t pop_cycles  = 55;  ///< Measured consumer L1-hit burst drain time T_pop (burst slope dL/dk).
+    std::size_t push_cycles = 35;  ///< Measured producer L1-hit burst push time T_push.
+    std::size_t rfo_cycles  = 150; ///< Measured producer S->M RFO latency L_rfo on slot reuse.
 };
 
 /// Curated compile-time presets for common HFT / systems workloads.
 namespace RingPreset {
+
+/// Derive a RingConfig directly from measured hardware latencies using the Little's Law bounds above.
+consteval RingConfig FromLatencyModel(
+    RingLatencyModel m,
+    std::size_t cap = 1024,
+    std::size_t slot_align = cache_line_size,
+    bool hugepages = true,
+    bool empty_lfence = true,
+    OverflowPolicy ov = OverflowPolicy::Reject) noexcept {
+    const std::size_t d_lo = (m.hop_cycles + m.pop_cycles - 1) / m.pop_cycles;
+    const std::size_t d_hi = m.hop_cycles / m.push_cycles;
+    const std::size_t d_opt = (d_hi >= d_lo) ? d_lo : (d_hi > 0 ? d_hi : 1);
+    const std::size_t p_rfo = (m.rfo_cycles + m.push_cycles - 1) / m.push_cycles;
+    const std::size_t p_near = (p_rfo > d_opt) ? p_rfo : (d_opt + 1);
+    const std::size_t p_far = (3 * m.rfo_cycles + m.push_cycles - 1) / m.push_cycles;
+    return RingConfig{cap, spatial_prefetch_guard, true, slot_align,
+                      d_opt, ov, p_near, p_far, d_opt > 1, hugepages, empty_lfence, 0};
+}
 
 /// Minimum 1-way cross-core RTT: 1 cache line per hop, 128B slot stride (zero prefetcher bounce).
 consteval RingConfig UltraLowLatency(
@@ -111,6 +159,15 @@ consteval RingConfig CrossCCX(
     std::size_t cap = 1024, OverflowPolicy ov = OverflowPolicy::Reject) noexcept {
     return RingConfig{cap, spatial_prefetch_guard, true, spatial_prefetch_guard,
                       8, ov, 4, 20, true, false};
+}
+
+/// Same-CCX / shared-L3 burst-pipelined SPSC: 1-cache-line handoff, 64B slot stride
+/// (half L2/TLB footprint), dual-stage producer prefetchw (3, 10), burst-priming
+/// consumer prefetcht0 (3) sized for ~80-100 cycle shared-L3 latency, and 2MB hugepages.
+consteval RingConfig SameCCX(
+    std::size_t cap = 1024, OverflowPolicy ov = OverflowPolicy::Reject) noexcept {
+    return RingConfig{cap, spatial_prefetch_guard, true, cache_line_size,
+                      3, ov, 3, 10, true, true};
 }
 
 } // namespace RingPreset
@@ -670,9 +727,14 @@ class DynamicRing {
 
     static constexpr std::size_t kPad = detail::effective_align<Cfg.pad_bytes, cache_line_size>();
     static constexpr std::size_t kSlotAlign = detail::effective_align<Cfg.slot_align, alignof(T)>();
+    static constexpr std::size_t kAllocAlign = std::max(kPad, kSlotAlign);
+    static constexpr std::size_t kConsPrefNear = Cfg.prefetch_dist;
+    static constexpr std::size_t kConsPrefFar  = Cfg.cons_pref_far;
     static constexpr std::size_t kProdPrefNear =
         Cfg.prod_pref_near > 0 ? Cfg.prod_pref_near : Cfg.prefetch_dist;
     static constexpr std::size_t kProdPrefFar = Cfg.prod_pref_far;
+    static constexpr std::size_t kGuardSlots =
+        std::max({kConsPrefNear, kConsPrefFar, kProdPrefNear, kProdPrefFar});
 
     struct alignas(kSlotAlign) Slot {
         std::atomic<uint64_t> seq{0};
@@ -681,22 +743,26 @@ class DynamicRing {
 
     struct Empty {};
 
-    // Producer-owned region (128B-guarded; duplicates read-only metadata so
-    // try_push() touches only this cache line + the target slot cache line).
-    alignas(kPad) std::atomic<uint64_t> head_{0};
-    uint64_t cached_tail_{0};
-    Slot* prod_slots_{nullptr};
-    std::size_t prod_mask_{0};
+    // Producer-owned region (128B-guarded; 1-based head_ avoids +1 on seq store;
+    // cached_limit_ = cached_tail + cap turns the full check into a single cmp;
+    // direct pointer cursor eliminates mask/shift/add on the hot path).
+    alignas(kPad) std::atomic<uint64_t> head_{1};
+    uint64_t cached_limit_{1};
+    Slot* prod_cur_{nullptr};
+    Slot* prod_begin_{nullptr};
+    Slot* prod_end_{nullptr};
     std::size_t prod_cap_{0};
     [[no_unique_address]] std::conditional_t<
         Cfg.overflow == OverflowPolicy::DropNewest, std::atomic<uint64_t>, Empty> dropped_{};
 
-    // Consumer-owned region (128B-guarded; duplicates read-only metadata).
-    alignas(kPad) std::atomic<uint64_t> tail_{0};
+    // Consumer-owned region (128B-guarded; 1-based tail_ avoids +1 on seq compare;
+    // direct pointer cursor minimizes empty-spin critical path).
+    alignas(kPad) std::atomic<uint64_t> tail_{1};
+    Slot* cons_cur_{nullptr};
+    Slot* cons_begin_{nullptr};
+    Slot* cons_end_{nullptr};
     [[no_unique_address]] std::conditional_t<
-        Cfg.burst_prime && (Cfg.prefetch_dist > 1), bool, Empty> was_empty_{};
-    Slot* cons_slots_{nullptr};
-    std::size_t cons_mask_{0};
+        Cfg.burst_prime && (kConsPrefNear > 1), bool, Empty> was_empty_{};
 
     // Backing allocation metadata (only touched in ctor/dtor).
     alignas(kPad) Slot* alloc_slots_{nullptr};
@@ -704,11 +770,11 @@ class DynamicRing {
 
     template <std::size_t... Ds>
     [[gnu::always_inline]] static void prefetch_burst_slots(
-        const Slot* slots, uint64_t t, std::size_t mask, std::index_sequence<Ds...>) noexcept {
+        const Slot* cur, std::index_sequence<Ds...>) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
-        (__builtin_prefetch(&slots[(t + Ds + 1) & mask], 0, 3), ...);
+        (__builtin_prefetch(cur + (Ds + 1), 0, 3), ...);
 #else
-        (void)slots; (void)t; (void)mask;
+        (void)cur;
 #endif
     }
 
@@ -718,7 +784,8 @@ public:
     explicit DynamicRing(std::size_t capacity) {
         const std::size_t cap = (capacity > 0 && std::has_single_bit(capacity))
             ? capacity : std::bit_ceil(capacity ? capacity : std::size_t(1));
-        const std::size_t bytes = cap * sizeof(Slot);
+        const std::size_t total_slots = cap + kGuardSlots;
+        const std::size_t bytes = total_slots * sizeof(Slot);
         void* raw = nullptr;
 #if defined(__linux__) && defined(MAP_HUGETLB)
         if constexpr (Cfg.hugepages) {
@@ -735,18 +802,21 @@ public:
         }
 #endif
         if (!raw) {
-            raw = ::operator new(bytes, std::align_val_t{kPad});
+            raw = ::operator new(bytes, std::align_val_t{kAllocAlign});
         }
         alloc_slots_ = static_cast<Slot*>(raw);
-        for (std::size_t i = 0; i < cap; ++i) {
+        for (std::size_t i = 0; i < total_slots; ++i) {
             new (&alloc_slots_[i]) Slot{};
         }
-        prod_slots_ = alloc_slots_;
-        prod_mask_  = cap - 1;
-        prod_cap_   = cap;
-        cons_slots_ = alloc_slots_;
-        cons_mask_  = cap - 1;
-        if constexpr (Cfg.burst_prime && (Cfg.prefetch_dist > 1)) {
+        cached_limit_ = 1 + cap;
+        prod_cur_     = alloc_slots_;
+        prod_begin_   = alloc_slots_;
+        prod_end_     = alloc_slots_ + cap;
+        prod_cap_     = cap;
+        cons_cur_     = alloc_slots_;
+        cons_begin_   = alloc_slots_;
+        cons_end_     = alloc_slots_ + cap;
+        if constexpr (Cfg.burst_prime && (kConsPrefNear > 1)) {
             was_empty_ = true;
         }
     }
@@ -759,7 +829,7 @@ public:
                 return;
             }
 #endif
-            ::operator delete(alloc_slots_, std::align_val_t{kPad});
+            ::operator delete(alloc_slots_, std::align_val_t{kAllocAlign});
         }
     }
 
@@ -768,14 +838,14 @@ public:
 
     [[gnu::always_inline]] bool try_push(const T& value) noexcept {
         const uint64_t h = head_.load(std::memory_order_relaxed);
-        if (h - cached_tail_ >= prod_cap_) [[unlikely]] {
-            cached_tail_ = tail_.load(std::memory_order_acquire);
-            if (h - cached_tail_ >= prod_cap_) [[unlikely]] {
+        if (h >= cached_limit_) [[unlikely]] {
+            cached_limit_ = tail_.load(std::memory_order_acquire) + prod_cap_;
+            if (h >= cached_limit_) [[unlikely]] {
                 if constexpr (Cfg.overflow == OverflowPolicy::SpinWait) {
                     AdaptiveSpinner spinner;
-                    while (h - cached_tail_ >= prod_cap_) {
+                    while (h >= cached_limit_) {
                         spinner.spin_once();
-                        cached_tail_ = tail_.load(std::memory_order_acquire);
+                        cached_limit_ = tail_.load(std::memory_order_acquire) + prod_cap_;
                     }
                 } else if constexpr (Cfg.overflow == OverflowPolicy::DropNewest) {
                     dropped_.fetch_add(1, std::memory_order_relaxed);
@@ -785,52 +855,64 @@ public:
                 }
             }
         }
-        const std::size_t mask = prod_mask_;
-        Slot* const slots = prod_slots_;
+        Slot* const cur = prod_cur_;
+        cur->payload = value;
+        cur->seq.store(h, std::memory_order_release);
+        Slot* const next = cur + 1;
+        prod_cur_ = (next == prod_end_) ? prod_begin_ : next;
+        head_.store(h + 1, std::memory_order_relaxed);
         if constexpr (kProdPrefNear > 0) {
 #if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(&slots[(h + kProdPrefNear) & mask], 1, 3);
+            __builtin_prefetch(cur + kProdPrefNear, 1, 3);
 #endif
         }
         if constexpr (kProdPrefFar > 0 && kProdPrefFar != kProdPrefNear) {
 #if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(&slots[(h + kProdPrefFar) & mask], 1, 3);
+            __builtin_prefetch(cur + kProdPrefFar, 1, 3);
 #endif
         }
-        Slot& slot = slots[h & mask];
-        slot.payload = value;
-        slot.seq.store(h + 1, std::memory_order_release);
-        head_.store(h + 1, std::memory_order_relaxed);
         return true;
     }
 
     [[gnu::always_inline]] bool try_pop(T& out) noexcept {
+        Slot* const cur = cons_cur_;
         const uint64_t t = tail_.load(std::memory_order_relaxed);
-        const std::size_t mask = cons_mask_;
-        const Slot* const slots = cons_slots_;
-        const Slot& slot = slots[t & mask];
-        if (slot.seq.load(std::memory_order_acquire) != t + 1) {
-            if constexpr (Cfg.burst_prime && (Cfg.prefetch_dist > 1)) {
-                if (!was_empty_) was_empty_ = true;
+        if (cur->seq.load(std::memory_order_acquire) != t) {
+            if constexpr (Cfg.burst_prime && (kConsPrefNear > 1)) {
+                if (!was_empty_) [[unlikely]] was_empty_ = true;
+            }
+            if constexpr (Cfg.empty_lfence) {
+#if defined(__x86_64__) || defined(_M_X64)
+                _mm_lfence();
+#endif
             }
             return false;
         }
-        if constexpr (Cfg.burst_prime && (Cfg.prefetch_dist > 1)) {
-            if (was_empty_) {
+        out = cur->payload;
+        Slot* const next = cur + 1;
+        cons_cur_ = (next == cons_end_) ? cons_begin_ : next;
+        tail_.store(t + 1, std::memory_order_release);
+        if constexpr (Cfg.burst_prime && (kConsPrefNear > 1)) {
+            if (was_empty_) [[unlikely]] {
                 was_empty_ = false;
-                prefetch_burst_slots(slots, t, mask, std::make_index_sequence<Cfg.prefetch_dist>{});
+                prefetch_burst_slots(cur, std::make_index_sequence<kConsPrefNear>{});
             } else {
 #if defined(__GNUC__) || defined(__clang__)
-                __builtin_prefetch(&slots[(t + Cfg.prefetch_dist) & mask], 0, 3);
+                __builtin_prefetch(cur + kConsPrefNear, 0, 3);
 #endif
             }
-        } else if constexpr (Cfg.prefetch_dist > 0) {
+        } else {
+            if constexpr (kConsPrefNear > 0) {
 #if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(&slots[(t + Cfg.prefetch_dist) & mask], 0, 3);
+                __builtin_prefetch(cur + kConsPrefNear, 0, 3);
 #endif
+            }
+            if constexpr (kConsPrefFar > 0 && kConsPrefFar != kConsPrefNear) {
+#if defined(__GNUC__) || defined(__clang__)
+                __builtin_prefetch(cur + kConsPrefFar, 0, 3);
+#endif
+            }
         }
-        out = slot.payload;
-        tail_.store(t + 1, std::memory_order_release);
         return true;
     }
 
