@@ -78,17 +78,34 @@ template <typename T>
 }
 
 /// 8-wide float32 gather from 4 contiguous double fields starting at `T::*first_field`.
+/// Convert-first 8x4 f64->f32 transpose: fuses loads into vcvtpd2ps and uses in-lane shuffles only.
 template <typename T>
 [[gnu::always_inline]] inline void gather8_f32_block4(
     const T* __restrict arr, const int* __restrict idx, double T::*first_field,
     SimdF32& f0, SimdF32& f1, SimdF32& f2, SimdF32& f3) noexcept {
-    SimdF64 a0, a1, a2, a3, b0, b1, b2, b3;
-    gather4_pd_block4(arr, idx + 0, first_field, a0, a1, a2, a3);
-    gather4_pd_block4(arr, idx + 4, first_field, b0, b1, b2, b3);
-    f0 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a0.v)), _mm256_cvtpd_ps(b0.v), 1)};
-    f1 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a1.v)), _mm256_cvtpd_ps(b1.v), 1)};
-    f2 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a2.v)), _mm256_cvtpd_ps(b2.v), 1)};
-    f3 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a3.v)), _mm256_cvtpd_ps(b3.v), 1)};
+    const __m128 r0 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[0]].*first_field)));
+    const __m128 r1 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[1]].*first_field)));
+    const __m128 r2 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[2]].*first_field)));
+    const __m128 r3 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[3]].*first_field)));
+    const __m128 r4 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[4]].*first_field)));
+    const __m128 r5 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[5]].*first_field)));
+    const __m128 r6 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[6]].*first_field)));
+    const __m128 r7 = _mm256_cvtpd_ps(_mm256_loadu_pd(&(arr[idx[7]].*first_field)));
+
+    const __m256 a0 = _mm256_insertf128_ps(_mm256_castps128_ps256(r0), r4, 1);
+    const __m256 a1 = _mm256_insertf128_ps(_mm256_castps128_ps256(r1), r5, 1);
+    const __m256 a2 = _mm256_insertf128_ps(_mm256_castps128_ps256(r2), r6, 1);
+    const __m256 a3 = _mm256_insertf128_ps(_mm256_castps128_ps256(r3), r7, 1);
+
+    const __m256 t0 = _mm256_unpacklo_ps(a0, a1);
+    const __m256 t1 = _mm256_unpackhi_ps(a0, a1);
+    const __m256 t2 = _mm256_unpacklo_ps(a2, a3);
+    const __m256 t3 = _mm256_unpackhi_ps(a2, a3);
+
+    f0 = {_mm256_shuffle_ps(t0, t2, 0x44)};
+    f1 = {_mm256_shuffle_ps(t0, t2, 0xEE)};
+    f2 = {_mm256_shuffle_ps(t1, t3, 0x44)};
+    f3 = {_mm256_shuffle_ps(t1, t3, 0xEE)};
 }
 
 /// 8-wide float32 gather from 2 contiguous double fields starting at `T::*first_field`.
@@ -96,22 +113,25 @@ template <typename T>
 [[gnu::always_inline]] inline void gather8_f32_block2(
     const T* __restrict arr, const int* __restrict idx, double T::*first_field,
     SimdF32& f0, SimdF32& f1) noexcept {
-    const __m128d p0 = _mm_loadu_pd(&(arr[idx[0]].*first_field));
-    const __m128d p1 = _mm_loadu_pd(&(arr[idx[1]].*first_field));
-    const __m128d p2 = _mm_loadu_pd(&(arr[idx[2]].*first_field));
-    const __m128d p3 = _mm_loadu_pd(&(arr[idx[3]].*first_field));
-    const __m128d p4 = _mm_loadu_pd(&(arr[idx[4]].*first_field));
-    const __m128d p5 = _mm_loadu_pd(&(arr[idx[5]].*first_field));
-    const __m128d p6 = _mm_loadu_pd(&(arr[idx[6]].*first_field));
-    const __m128d p7 = _mm_loadu_pd(&(arr[idx[7]].*first_field));
+    const __m128 p0 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[0]].*first_field)));
+    const __m128 p1 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[1]].*first_field)));
+    const __m128 p2 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[2]].*first_field)));
+    const __m128 p3 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[3]].*first_field)));
+    const __m128 p4 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[4]].*first_field)));
+    const __m128 p5 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[5]].*first_field)));
+    const __m128 p6 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[6]].*first_field)));
+    const __m128 p7 = _mm_cvtpd_ps(_mm_loadu_pd(&(arr[idx[7]].*first_field)));
 
-    const __m256d a0 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_unpacklo_pd(p0, p1)), _mm_unpacklo_pd(p2, p3), 1);
-    const __m256d b0 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_unpacklo_pd(p4, p5)), _mm_unpacklo_pd(p6, p7), 1);
-    const __m256d a1 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_unpackhi_pd(p0, p1)), _mm_unpackhi_pd(p2, p3), 1);
-    const __m256d b1 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_unpackhi_pd(p4, p5)), _mm_unpackhi_pd(p6, p7), 1);
+    const __m128 lo0 = _mm_movelh_ps(p0, p1);
+    const __m128 lo1 = _mm_movelh_ps(p2, p3);
+    const __m128 hi0 = _mm_movelh_ps(p4, p5);
+    const __m128 hi1 = _mm_movelh_ps(p6, p7);
 
-    f0 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a0)), _mm256_cvtpd_ps(b0), 1)};
-    f1 = {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a1)), _mm256_cvtpd_ps(b1), 1)};
+    const __m256 a = _mm256_insertf128_ps(_mm256_castps128_ps256(lo0), hi0, 1);
+    const __m256 b = _mm256_insertf128_ps(_mm256_castps128_ps256(lo1), hi1, 1);
+
+    f0 = {_mm256_shuffle_ps(a, b, 0x88)};
+    f1 = {_mm256_shuffle_ps(a, b, 0xDD)};
 }
 
 /// 8-wide float32 gather for a single double field `T::*field`.

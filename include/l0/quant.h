@@ -247,6 +247,7 @@ struct alignas(hw::VEC_BYTES) SimdVec {
 [[gnu::always_inline]] inline __m256 fast_norm_cdf_v(__m256 x) noexcept {
     // Odd Chebyshev-minimax (3,4) rational for Phi(x) = 0.5 + x*P(x^2)/Q(x^2) on [-5.5, 5.5]
     // Max abs error < 1.8e-6 everywhere; zero exp/round/int-domain crossings; all Q coeffs > 0.
+    // Uses fast_rcp_v (2-cyc throughput on Zen 2 vs 8-cyc vdivps) to avoid FP3 divider saturation.
     const __m256 xc  = _mm256_max_ps(_mm256_set1_ps(-5.5f), _mm256_min_ps(_mm256_set1_ps(5.5f), x));
     const __m256 x2  = _mm256_mul_ps(xc, xc);
     const __m256 x4  = _mm256_mul_ps(x2, x2);
@@ -256,7 +257,7 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     const __m256 q01 = _mm256_fmadd_ps(_mm256_set1_ps(2.423387404e-01f), x2, _mm256_set1_ps(1.0f));
     const __m256 q23 = _mm256_fmadd_ps(_mm256_set1_ps(1.517325955e-03f), x2, _mm256_set1_ps(2.615207265e-02f));
     const __m256 den = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(4.107065837e-06f), x4, q23), x4, q01);
-    return _mm256_add_ps(_mm256_div_ps(num, den), _mm256_set1_ps(0.5f));
+    return _mm256_fmadd_ps(num, fast_rcp_v(den), _mm256_set1_ps(0.5f));
 }
 
 [[gnu::always_inline]] inline __m256 fast_expm1_v(__m256 x) noexcept {
