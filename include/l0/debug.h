@@ -14,6 +14,82 @@
 
 namespace l0 {
 
+[[nodiscard]] constexpr const char* type_name(ValueType t) noexcept {
+    switch (t) {
+        case ValueType::U64:       return "u64";
+        case ValueType::I64:       return "i64";
+        case ValueType::U32:       return "u32";
+        case ValueType::I32:       return "i32";
+        case ValueType::Bool:      return "bool";
+        case ValueType::F64:       return "f64";
+        case ValueType::BitField:  return "bitfield";
+        case ValueType::SpscRx:    return "spsc_rx";
+        case ValueType::SpscTx:    return "spsc_tx";
+        case ValueType::SeqLockRx: return "seqlock_rx";
+        case ValueType::SeqLockTx: return "seqlock_tx";
+        case ValueType::Map:       return "map";
+        case ValueType::InRec:     return "in_rec";
+        case ValueType::OutRec:    return "out_rec";
+    }
+    return "?";
+}
+
+[[nodiscard]] constexpr const char* op_name(Op op) noexcept {
+    switch (op) {
+        case Op::Nop:          return "NOP";
+        case Op::LoadImm:      return "IMM";
+        case Op::Mov:          return "MOV";
+        case Op::Add:          return "ADD";
+        case Op::Sub:          return "SUB";
+        case Op::Mul:          return "MUL";
+        case Op::MagicDivU64:  return "MAGIC_DIV";
+        case Op::MagicModU64:  return "MAGIC_MOD";
+        case Op::ShrImm:       return "SHR_IMM";
+        case Op::AndImm:       return "AND_IMM";
+        case Op::BitAnd:       return "AND";
+        case Op::BitOr:        return "OR";
+        case Op::BitXor:       return "XOR";
+        case Op::Shl:          return "SHL";
+        case Op::Shr:          return "SHR";
+        case Op::Neg:          return "NEG";
+        case Op::BitNot:       return "NOT";
+        case Op::LogNot:       return "LNOT";
+        case Op::Eq:           return "EQ";
+        case Op::Ne:           return "NE";
+        case Op::Lt:           return "LT";
+        case Op::Le:           return "LE";
+        case Op::Gt:           return "GT";
+        case Op::Ge:           return "GE";
+        case Op::Select:       return "SELECT";
+        case Op::Min:          return "MIN";
+        case Op::Max:          return "MAX";
+        case Op::Abs:          return "ABS";
+        case Op::FDiv:         return "FDIV";
+        case Op::FastExp:      return "FAST_EXP";
+        case Op::FastLog:      return "FAST_LOG";
+        case Op::FastSqrt:     return "FAST_SQRT";
+        case Op::FastSin:      return "FAST_SIN";
+        case Op::FastCos:      return "FAST_COS";
+        case Op::FastNormCdf:  return "FAST_NCDF";
+        case Op::FastExpm1:    return "FAST_EXPM1";
+        case Op::FastRcp:      return "FAST_RCP";
+        case Op::ToF64:        return "TO_F64";
+        case Op::ToU64:        return "TO_U64";
+        case Op::BitExtract:   return "BEXTR";
+        case Op::BitInsert:    return "BINS";
+        case Op::SpscTryPop:   return "SPSC_POP";
+        case Op::SpscStage:    return "SPSC_STAGE";
+        case Op::SpscStageIf:  return "SPSC_STG_IF";
+        case Op::SpscCommitRx: return "SPSC_CMT_RX";
+        case Op::SpscCommitTx: return "SPSC_CMT_TX";
+        case Op::SeqRead:      return "SEQ_READ";
+        case Op::SeqWrite:     return "SEQ_WRITE";
+        case Op::MapFind:      return "MAP_FIND";
+        case Op::Ret:          return "RET";
+    }
+    return "?";
+}
+
 /// A single time-travel snapshot capturing PC, source line/col, and the full register state.
 struct TraceSnapshot {
     std::size_t pc = 0;

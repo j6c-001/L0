@@ -1,11 +1,31 @@
 #pragma once
+// L0 Core Consteval Compiler & Scalar Execution Engine
+// Optional backends are discovered automatically via __has_include:
+//   - <l0/magic_div.h>    : compile-time Granlund-Montgomery constant division
+//   - <l0/exec_handles.h> : bitfield + spsc_rx/spsc_tx/seqlock/map handles
+//   - <l0/exec_simd_u64.h>: Program::run_batch(std::span<uint64_t>, ...)
+//   - <l0/exec_simd_f.h>  : native AVX2 SimdF32/SimdF64 float SIMD (via <l0/batch.h>)
 
 #include <l0/branchless.h>
 #include <l0/fixed_string.h>
 #include <l0/hw.h>
 #include <l0/ir.h>
-#include <l0/magic_div.h>
+#include <l0/lexer.h>
 #include <l0/quant.h>
+
+#if __has_include(<l0/exec_handles.h>)
+#include <l0/exec_handles.h>
+#define L0_HAS_HANDLES 1
+#else
+#define L0_HAS_HANDLES 0
+#endif
+
+#if __has_include(<l0/exec_simd_u64.h>)
+#include <l0/exec_simd_u64.h>
+#define L0_HAS_SIMD_U64 1
+#else
+#define L0_HAS_SIMD_U64 0
+#endif
 
 #include <array>
 #include <bit>
@@ -24,250 +44,6 @@
 namespace l0 {
 
 namespace detail {
-
-enum class TokKind : uint8_t {
-    Eof,
-    Ident,
-    Int,
-    Float,
-    Bitfield,
-    Fn,
-    Let,
-    Mut,
-    Return,
-    If,
-    Else,
-    Unroll,
-    For,
-    In,
-    True,
-    False,
-    LParen,
-    RParen,
-    LBrace,
-    RBrace,
-    Colon,
-    Semi,
-    Comma,
-    Dot,
-    Arrow,
-    DotDot,
-    Assign,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    Amp,
-    Pipe,
-    Caret,
-    Tilde,
-    Bang,
-    Shl,
-    Shr,
-    EqEq,
-    BangEq,
-    Lt,
-    Le,
-    Gt,
-    Ge
-};
-
-struct Token {
-    TokKind kind = TokKind::Eof;
-    std::string_view text{};
-    uint64_t int_val = 0;
-    uint16_t line = 1;
-    uint16_t col = 1;
-};
-
-struct Lexer {
-    std::string_view src;
-    std::size_t pos = 0;
-    uint16_t line = 1;
-    uint16_t col = 1;
-
-    static constexpr bool is_alpha(char c) noexcept {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-    }
-    static constexpr bool is_digit(char c) noexcept {
-        return c >= '0' && c <= '9';
-    }
-    static constexpr bool is_alnum(char c) noexcept {
-        return is_alpha(c) || is_digit(c);
-    }
-
-    constexpr void bump() noexcept {
-        if (pos < src.size()) {
-            if (src[pos] == '\n') {
-                ++line;
-                col = 1;
-            } else {
-                ++col;
-            }
-            ++pos;
-        }
-    }
-
-    constexpr void skip_ws_and_comments() noexcept {
-        while (pos < src.size()) {
-            const char c = src[pos];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                bump();
-            } else if (c == '/' && pos + 1 < src.size() && src[pos + 1] == '/') {
-                bump(); bump();
-                while (pos < src.size() && src[pos] != '\n') bump();
-            } else {
-                break;
-            }
-        }
-    }
-
-    consteval Token next() {
-        skip_ws_and_comments();
-        const uint16_t tok_line = line;
-        const uint16_t tok_col = col;
-        if (pos >= src.size()) {
-            return Token{TokKind::Eof, {}, 0, tok_line, tok_col};
-        }
-
-        const char c = src[pos];
-
-        // Identifiers & keywords
-        if (is_alpha(c)) {
-            const std::size_t start = pos;
-            while (pos < src.size() && is_alnum(src[pos])) bump();
-            const std::string_view sv = src.substr(start, pos - start);
-            if (sv == "bitfield") return {TokKind::Bitfield, sv, 0, tok_line, tok_col};
-            if (sv == "fn")       return {TokKind::Fn, sv, 0, tok_line, tok_col};
-            if (sv == "let")    return {TokKind::Let, sv, 0, tok_line, tok_col};
-            if (sv == "mut")    return {TokKind::Mut, sv, 0, tok_line, tok_col};
-            if (sv == "return") return {TokKind::Return, sv, 0, tok_line, tok_col};
-            if (sv == "if")     return {TokKind::If, sv, 0, tok_line, tok_col};
-            if (sv == "else")   return {TokKind::Else, sv, 0, tok_line, tok_col};
-            if (sv == "unroll") return {TokKind::Unroll, sv, 0, tok_line, tok_col};
-            if (sv == "for")    return {TokKind::For, sv, 0, tok_line, tok_col};
-            if (sv == "in")     return {TokKind::In, sv, 0, tok_line, tok_col};
-            if (sv == "true")   return {TokKind::True, sv, 1, tok_line, tok_col};
-            if (sv == "false")  return {TokKind::False, sv, 0, tok_line, tok_col};
-            return {TokKind::Ident, sv, 0, tok_line, tok_col};
-        }
-
-        // Integer & Floating-point literals (decimal, 0x hex, 0b binary, '_' separators, optional .frac / e+-exp)
-        if (is_digit(c)) {
-            const std::size_t start = pos;
-            uint64_t val = 0;
-            if (c == '0' && pos + 1 < src.size() && (src[pos + 1] == 'x' || src[pos + 1] == 'X')) {
-                bump(); bump();
-                while (pos < src.size()) {
-                    const char h = src[pos];
-                    if (h == '_') { bump(); continue; }
-                    if (h >= '0' && h <= '9') { val = (val << 4) | static_cast<uint64_t>(h - '0'); bump(); }
-                    else if (h >= 'a' && h <= 'f') { val = (val << 4) | static_cast<uint64_t>(10 + h - 'a'); bump(); }
-                    else if (h >= 'A' && h <= 'F') { val = (val << 4) | static_cast<uint64_t>(10 + h - 'A'); bump(); }
-                    else break;
-                }
-                return {TokKind::Int, src.substr(start, pos - start), val, tok_line, tok_col};
-            } else if (c == '0' && pos + 1 < src.size() && (src[pos + 1] == 'b' || src[pos + 1] == 'B')) {
-                bump(); bump();
-                while (pos < src.size()) {
-                    const char b = src[pos];
-                    if (b == '_') { bump(); continue; }
-                    if (b == '0' || b == '1') { val = (val << 1) | static_cast<uint64_t>(b - '0'); bump(); }
-                    else break;
-                }
-                return {TokKind::Int, src.substr(start, pos - start), val, tok_line, tok_col};
-            } else {
-                while (pos < src.size()) {
-                    const char d = src[pos];
-                    if (d == '_') { bump(); continue; }
-                    if (is_digit(d)) { val = val * 10ULL + static_cast<uint64_t>(d - '0'); bump(); }
-                    else break;
-                }
-                // Check for float literal: '.' followed by digit (not '..' range!) or 'e'/'E'
-                const bool has_dot = (pos + 1 < src.size() && src[pos] == '.' && is_digit(src[pos + 1]));
-                const bool has_exp = (pos < src.size() && (src[pos] == 'e' || src[pos] == 'E'));
-                if (has_dot || has_exp) {
-                    double fval = static_cast<double>(val);
-                    if (has_dot) {
-                        bump(); // consume '.'
-                        double scale = 0.1;
-                        while (pos < src.size()) {
-                            const char d = src[pos];
-                            if (d == '_') { bump(); continue; }
-                            if (is_digit(d)) {
-                                fval += static_cast<double>(d - '0') * scale;
-                                scale *= 0.1;
-                                bump();
-                            } else break;
-                        }
-                    }
-                    if (pos < src.size() && (src[pos] == 'e' || src[pos] == 'E')) {
-                        bump();
-                        bool neg_exp = false;
-                        if (pos < src.size() && (src[pos] == '+' || src[pos] == '-')) {
-                            neg_exp = (src[pos] == '-');
-                            bump();
-                        }
-                        int exp_val = 0;
-                        while (pos < src.size() && is_digit(src[pos])) {
-                            exp_val = exp_val * 10 + (src[pos] - '0');
-                            bump();
-                        }
-                        double p10 = 1.0;
-                        for (int k = 0; k < exp_val; ++k) p10 *= 10.0;
-                        fval = neg_exp ? (fval / p10) : (fval * p10);
-                    }
-                    return {TokKind::Float, src.substr(start, pos - start), std::bit_cast<uint64_t>(fval), tok_line, tok_col};
-                }
-                return {TokKind::Int, src.substr(start, pos - start), val, tok_line, tok_col};
-            }
-        }
-
-        // Two-character tokens
-        if (pos + 1 < src.size()) {
-            const char n = src[pos + 1];
-            const std::string_view two = src.substr(pos, 2);
-            if (c == '-' && n == '>') { bump(); bump(); return {TokKind::Arrow, two, 0, tok_line, tok_col}; }
-            if (c == '.' && n == '.') { bump(); bump(); return {TokKind::DotDot, two, 0, tok_line, tok_col}; }
-            if (c == '<' && n == '<') { bump(); bump(); return {TokKind::Shl, two, 0, tok_line, tok_col}; }
-            if (c == '>' && n == '>') { bump(); bump(); return {TokKind::Shr, two, 0, tok_line, tok_col}; }
-            if (c == '=' && n == '=') { bump(); bump(); return {TokKind::EqEq, two, 0, tok_line, tok_col}; }
-            if (c == '!' && n == '=') { bump(); bump(); return {TokKind::BangEq, two, 0, tok_line, tok_col}; }
-            if (c == '<' && n == '=') { bump(); bump(); return {TokKind::Le, two, 0, tok_line, tok_col}; }
-            if (c == '>' && n == '=') { bump(); bump(); return {TokKind::Ge, two, 0, tok_line, tok_col}; }
-        }
-
-        // Single-character tokens
-        const std::string_view one = src.substr(pos, 1);
-        bump();
-        switch (c) {
-            case '(': return {TokKind::LParen, one, 0, tok_line, tok_col};
-            case ')': return {TokKind::RParen, one, 0, tok_line, tok_col};
-            case '{': return {TokKind::LBrace, one, 0, tok_line, tok_col};
-            case '}': return {TokKind::RBrace, one, 0, tok_line, tok_col};
-            case ':': return {TokKind::Colon, one, 0, tok_line, tok_col};
-            case ';': return {TokKind::Semi, one, 0, tok_line, tok_col};
-            case ',': return {TokKind::Comma, one, 0, tok_line, tok_col};
-            case '.': return {TokKind::Dot, one, 0, tok_line, tok_col};
-            case '=': return {TokKind::Assign, one, 0, tok_line, tok_col};
-            case '+': return {TokKind::Plus, one, 0, tok_line, tok_col};
-            case '-': return {TokKind::Minus, one, 0, tok_line, tok_col};
-            case '*': return {TokKind::Star, one, 0, tok_line, tok_col};
-            case '/': return {TokKind::Slash, one, 0, tok_line, tok_col};
-            case '%': return {TokKind::Percent, one, 0, tok_line, tok_col};
-            case '&': return {TokKind::Amp, one, 0, tok_line, tok_col};
-            case '|': return {TokKind::Pipe, one, 0, tok_line, tok_col};
-            case '^': return {TokKind::Caret, one, 0, tok_line, tok_col};
-            case '~': return {TokKind::Tilde, one, 0, tok_line, tok_col};
-            case '!': return {TokKind::Bang, one, 0, tok_line, tok_col};
-            case '<': return {TokKind::Lt, one, 0, tok_line, tok_col};
-            case '>': return {TokKind::Gt, one, 0, tok_line, tok_col};
-            default:
-                throw "l0::Lexer: unexpected character in source";
-        }
-    }
-};
 
 struct ExprVal {
     uint16_t reg = 0;
@@ -347,55 +123,20 @@ struct Compiler {
         throw "l0::Compiler: unknown bitfield member name";
     }
 
-    consteval void parse_bitfield_def() {
-        expect(TokKind::Bitfield, "l0::Compiler: expected 'bitfield'");
-        if (bf_count >= kMaxBitfields) throw "l0::Compiler: too many bitfield definitions";
-        if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected bitfield name";
-        BitFieldDef def{};
-        def.name = FixedName<24>(cur.text);
-        advance();
-        expect(TokKind::Colon, "l0::Compiler: expected ':' after bitfield name");
-        if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected u32 or u64 for bitfield storage";
-        if (cur.text == "u32") def.storage_bits = 32;
-        else if (cur.text == "u64") def.storage_bits = 64;
-        else throw "l0::Compiler: bitfield backing type must be u32 or u64";
-        advance();
-        expect(TokKind::LBrace, "l0::Compiler: expected '{' in bitfield definition");
-
-        uint32_t offset = 0;
-        while (cur.kind != TokKind::RBrace && cur.kind != TokKind::Eof) {
-            if (def.field_count >= kMaxBfFields) throw "l0::Compiler: too many fields in bitfield";
-            if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected bitfield member name";
-            const auto fname = FixedName<24>(cur.text);
-            advance();
-            expect(TokKind::Colon, "l0::Compiler: expected ':' after bitfield member name");
-            if (cur.kind != TokKind::Int || cur.int_val == 0) {
-                throw "l0::Compiler: bitfield width must be a positive integer";
-            }
-            const uint32_t w = static_cast<uint32_t>(cur.int_val);
-            advance();
-            if (offset + w > def.storage_bits) {
-                throw "l0::Compiler: bitfield total width overflows backing storage type";
-            }
-            def.fields[def.field_count++] = BitFieldField{fname, static_cast<uint8_t>(offset), static_cast<uint8_t>(w)};
-            offset += w;
-            if (cur.kind == TokKind::Comma) advance();
-        }
-        expect(TokKind::RBrace, "l0::Compiler: expected '}' after bitfield definition");
-        bitfields[bf_count++] = def;
-    }
-
     consteval ValueType parse_type(int8_t& out_bf_idx) {
         out_bf_idx = -1;
         if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected type name";
         const auto sv = cur.text;
         advance();
-        if (sv == "u64")        return ValueType::U64;
-        if (sv == "i64")        return ValueType::I64;
-        if (sv == "u32")        return ValueType::U32;
-        if (sv == "i32")        return ValueType::I32;
-        if (sv == "bool")       return ValueType::Bool;
-        if (sv == "f64")        return ValueType::F64;
+        if (sv == "u64")     return ValueType::U64;
+        if (sv == "i64")     return ValueType::I64;
+        if (sv == "u32")     return ValueType::U32;
+        if (sv == "i32")     return ValueType::I32;
+        if (sv == "bool")    return ValueType::Bool;
+        if (sv == "f64")     return ValueType::F64;
+        if (sv == "in_rec")  return ValueType::InRec;
+        if (sv == "out_rec") return ValueType::OutRec;
+#if L0_HAS_HANDLES
         if (sv == "spsc_rx")    return ValueType::SpscRx;
         if (sv == "spsc_tx")    return ValueType::SpscTx;
         if (sv == "seqlock_rx") return ValueType::SeqLockRx;
@@ -406,6 +147,7 @@ struct Compiler {
             out_bf_idx = bfi;
             return ValueType::BitField;
         }
+#endif
         throw "l0::Compiler: unknown type name";
     }
 
@@ -433,9 +175,11 @@ struct Compiler {
     }
 
     consteval CompiledIR compile_program() {
+#if L0_HAS_HANDLES
         while (cur.kind == TokKind::Bitfield) {
-            parse_bitfield_def();
+            parse_bitfield_def_ext(*this);
         }
+#endif
         expect(TokKind::Fn, "l0::Compiler: program must contain a 'fn' definition");
         if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected function name";
         ir.fn_name = FixedName<32>(cur.text);
@@ -455,15 +199,15 @@ struct Compiler {
             const int8_t pidx = static_cast<int8_t>(ir.param_count);
             ir.param_names[ir.param_count] = pname;
             ir.param_types[ir.param_count] = ptype;
+            if (!is_handle_type(ptype)) {
+                ir.uniform_param_regs[ir.uniform_param_count++] = preg;
+            }
             ++ir.param_count;
 
             push_var(VarEntry{pname, preg, ptype, false, false, 0, bfi, pidx, false});
 
-            if (cur.kind == TokKind::Comma) {
-                advance();
-            } else {
-                break;
-            }
+            if (cur.kind == TokKind::Comma) advance();
+            else break;
         }
         expect(TokKind::RParen, "l0::Compiler: expected ')' after parameters");
 
@@ -480,13 +224,14 @@ struct Compiler {
         parse_block();
         expect(TokKind::RBrace, "l0::Compiler: expected '}' to end function body");
 
-        // Static Commit Check: every spsc_rx / spsc_tx parameter MUST call commit()!
+#if L0_HAS_HANDLES
         for (std::size_t i = 0; i < ir.param_count; ++i) {
             const auto& v = vars[i];
             if ((v.type == ValueType::SpscRx || v.type == ValueType::SpscTx) && !v.committed) {
                 throw "l0::Compiler: every spsc_rx and spsc_tx parameter MUST call commit() before function exit";
             }
         }
+#endif
 
         if (explicit_ret_type && !has_return) {
             throw "l0::Compiler: function with return type must end with a return statement";
@@ -494,7 +239,100 @@ struct Compiler {
         if (cur.kind != TokKind::Eof) {
             throw "l0::Compiler: unexpected trailing tokens after function";
         }
+        compute_auto_split();
         return ir;
+    }
+
+    /// Consteval min-cut liveness analyzer for automatic 2-stage SimdF64 -> SimdF32 pipelines.
+    consteval void compute_auto_split() {
+        std::size_t last_expm1 = ir.inst_count;
+        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+            if (ir.insts[pc].op == Op::FastExpm1) last_expm1 = pc;
+        }
+        if (last_expm1 == ir.inst_count) return;
+
+        std::size_t first_heavy = ir.inst_count;
+        for (std::size_t pc = last_expm1 + 1; pc < ir.inst_count; ++pc) {
+            if (ir.insts[pc].op == Op::FastLog || ir.insts[pc].op == Op::FastNormCdf) {
+                first_heavy = pc;
+                break;
+            }
+        }
+        if (first_heavy == ir.inst_count) return;
+
+        std::array<bool, kMaxRegs> is_mask{};
+        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+            const Op op = ir.insts[pc].op;
+            if (op == Op::Eq || op == Op::Ne || op == Op::Lt || op == Op::Le ||
+                op == Op::Gt || op == Op::Ge || op == Op::BitOr || op == Op::BitAnd || op == Op::LogNot) {
+                is_mask[ir.insts[pc].dst] = true;
+            }
+        }
+
+        std::array<std::size_t, kMaxRegs> def_pc{};
+        std::array<std::size_t, kMaxRegs> last_use{};
+        std::array<bool, kMaxRegs> is_def{};
+        for (std::size_t i = 0; i < ir.uniform_param_count; ++i) {
+            def_pc[ir.uniform_param_regs[i]] = 0; is_def[ir.uniform_param_regs[i]] = true;
+        }
+        for (std::size_t i = 0; i < ir.in_field_count; ++i) {
+            def_pc[ir.in_fields[i].reg] = 0; is_def[ir.in_fields[i].reg] = true;
+        }
+        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+            const Inst& ins = ir.insts[pc];
+            auto mark_use = [&](uint16_t r) {
+                if (is_def[r] && pc + 1 > last_use[r]) last_use[r] = pc + 1;
+            };
+            switch (ins.op) {
+                case Op::Nop:
+                case Op::LoadImm:
+                    break;
+                case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
+                case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
+                case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
+                case Op::ToF64: case Op::ToU64: case Op::Ret:
+                    mark_use(ins.src1);
+                    break;
+                case Op::Select:
+                    mark_use(ins.src1); mark_use(ins.src2); mark_use(ins.src3);
+                    break;
+                default:
+                    mark_use(ins.src1); mark_use(ins.src2);
+                    break;
+            }
+            if (ins.op != Op::Nop && ins.op != Op::Ret && !is_def[ins.dst]) {
+                def_pc[ins.dst] = pc + 1;
+                is_def[ins.dst] = true;
+            }
+        }
+        for (std::size_t i = 0; i < ir.out_field_count; ++i) {
+            last_use[ir.out_fields[i].reg] = ir.inst_count + 1;
+        }
+        if (ir.has_guard) last_use[ir.guard_reg] = ir.inst_count + 1;
+
+        std::size_t best_pc = first_heavy;
+        std::size_t best_live = kMaxRegs;
+        for (std::size_t pc = last_expm1 + 1; pc <= first_heavy; ++pc) {
+            std::size_t live = 0;
+            for (std::size_t r = 0; r < ir.reg_count; ++r) {
+                if (is_def[r] && def_pc[r] <= pc && last_use[r] > pc) ++live;
+            }
+            if (live <= best_live) {
+                best_live = live;
+                best_pc = pc;
+            }
+        }
+        if (best_live > ir.live_split_regs.size()) return;
+
+        ir.split_pc = static_cast<uint16_t>(best_pc);
+        ir.live_split_count = 0;
+        for (std::size_t r = 0; r < ir.reg_count; ++r) {
+            if (is_def[r] && def_pc[r] <= best_pc && last_use[r] > best_pc) {
+                ir.live_split_regs[ir.live_split_count] = static_cast<uint16_t>(r);
+                ir.live_split_is_mask[ir.live_split_count] = is_mask[r];
+                ++ir.live_split_count;
+            }
+        }
     }
 
     consteval void parse_block() {
@@ -509,54 +347,17 @@ struct Compiler {
         if (cur.kind == TokKind::Let) {
             advance();
             bool is_mut = false;
-            if (cur.kind == TokKind::Mut) {
-                is_mut = true;
-                advance();
-            }
+            if (cur.kind == TokKind::Mut) { is_mut = true; advance(); }
             if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected variable name after 'let'";
             const auto vname = FixedName<32>(cur.text);
             advance();
 
-            // Multi-return binding: `let ok, val = rx.try_pop();` or `let ok, val = m.find(k);`
+#if L0_HAS_HANDLES
             if (!is_mut && cur.kind == TokKind::Comma) {
-                advance();
-                if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected second variable name after ','";
-                const auto vname2 = FixedName<32>(cur.text);
-                advance();
-                expect(TokKind::Assign, "l0::Compiler: expected '=' in multi-return let binding");
-
-                if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected handle name on RHS of multi-return let";
-                const int hidx = find_var(cur.text);
-                if (hidx < 0) throw "l0::Compiler: undefined handle variable";
-                const VarEntry hvar = vars[static_cast<std::size_t>(hidx)];
-                advance();
-                expect(TokKind::Dot, "l0::Compiler: expected '.' after handle name");
-                if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected method name";
-                const std::string_view method = cur.text;
-                advance();
-                expect(TokKind::LParen, "l0::Compiler: expected '(' in method call");
-
-                const uint16_t ok_reg  = alloc_reg();
-                const uint16_t val_reg = alloc_reg();
-
-                if (hvar.type == ValueType::SpscRx && method == "try_pop") {
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after try_pop()");
-                    emit(Inst{Op::SpscTryPop, ValueType::U64, ok_reg,
-                              static_cast<uint16_t>(hvar.param_idx), val_reg, 0, 0, {}});
-                } else if (hvar.type == ValueType::Map && method == "find") {
-                    const ExprVal key = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after find(k)");
-                    emit(Inst{Op::MapFind, ValueType::U64, ok_reg,
-                              static_cast<uint16_t>(hvar.param_idx), key.reg, val_reg, 0, {}});
-                } else {
-                    throw "l0::Compiler: unsupported multi-return method (expected rx.try_pop() or map.find(k))";
-                }
-                expect(TokKind::Semi, "l0::Compiler: expected ';' after multi-return let");
-                push_var(VarEntry{vname, ok_reg, ValueType::Bool, false, false, 0, -1, -1, false});
-                push_var(VarEntry{vname2, val_reg, ValueType::U64, false, false, 0, -1, -1, false});
+                parse_multi_let_handle_ext(*this, vname);
                 return;
             }
-
+#endif
             bool has_annot = false;
             ValueType annot_type = ValueType::U64;
             int8_t annot_bf = -1;
@@ -601,14 +402,12 @@ struct Compiler {
             }
 
             expect(TokKind::LBrace, "l0::Compiler: expected '{' for unroll for body");
-            // Snapshot lexer position right after '{' to replay the body for each unrolled iteration
             const std::size_t body_pos = lex.pos;
             const uint16_t body_line = lex.line;
             const uint16_t body_col = lex.col;
             const Token body_tok = cur;
 
             if (start_e.const_val == end_e.const_val) {
-                // Skip empty loop body
                 int depth = 1;
                 while (depth > 0 && cur.kind != TokKind::Eof) {
                     if (cur.kind == TokKind::LBrace) ++depth;
@@ -620,16 +419,11 @@ struct Compiler {
             }
 
             for (uint64_t iter = start_e.const_val; iter < end_e.const_val; ++iter) {
-                lex.pos = body_pos;
-                lex.line = body_line;
-                lex.col = body_col;
-                cur = body_tok;
+                lex.pos = body_pos; lex.line = body_line; lex.col = body_col; cur = body_tok;
                 const std::size_t saved_vars = var_count;
                 const ExprVal iv = emit_imm(iter, ValueType::U64);
                 push_var(VarEntry{loop_var, iv.reg, ValueType::U64, false, true, iter});
-                while (cur.kind != TokKind::RBrace && cur.kind != TokKind::Eof) {
-                    parse_stmt();
-                }
+                while (cur.kind != TokKind::RBrace && cur.kind != TokKind::Eof) parse_stmt();
                 var_count = saved_vars;
                 ++ir.unrolled_iters;
             }
@@ -640,18 +434,61 @@ struct Compiler {
         if (cur.kind == TokKind::Return) {
             advance();
             const ExprVal rv = parse_expr();
+            ir.ret_reg = rv.reg;
+            ir.ret_count = 1;
+            if (cur.kind == TokKind::Comma) {
+                advance();
+                const ExprVal rv2 = parse_expr();
+                ir.ret_reg2 = rv2.reg;
+                ir.ret_count = 2;
+                if (cur.kind == TokKind::Comma) {
+                    advance();
+                    const ExprVal rv3 = parse_expr();
+                    ir.ret_reg3 = rv3.reg;
+                    ir.ret_count = 3;
+                }
+            }
             expect(TokKind::Semi, "l0::Compiler: expected ';' after return expression");
             emit(Inst{Op::Ret, ir.ret_type, rv.reg, rv.reg, 0, 0, 0, {}});
-            ir.ret_reg = rv.reg;
             has_return = true;
             return;
         }
 
-        // Mutable assignment, bitfield field write, or handle method call statement:
-        //   ident = expr;
-        //   bf.field = expr;
-        //   tx.stage(v); | tx.stage_if(c, v); | tx.commit(); | rx.commit(); | sq.write(v);
         if (cur.kind == TokKind::Ident) {
+            if (cur.text == "batch_guard") {
+                advance();
+                expect(TokKind::LParen, "l0::Compiler: expected '(' after 'batch_guard'");
+                const ExprVal cond = parse_expr();
+                expect(TokKind::RParen, "l0::Compiler: expected ')' after batch_guard condition");
+                expect(TokKind::Semi, "l0::Compiler: expected ';' after batch_guard(cond)");
+                if (!ir.has_batch_guard) {
+                    ir.batch_guard_reg = cond.reg;
+                    ir.has_batch_guard = true;
+                } else {
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::BitOr, ValueType::Bool, dst, ir.batch_guard_reg, cond.reg, 0, 0, {}});
+                    ir.batch_guard_reg = dst;
+                }
+                ir.batch_guard_end_pc = static_cast<uint16_t>(ir.inst_count);
+                return;
+            }
+            if (cur.text == "guard") {
+                advance();
+                expect(TokKind::LParen, "l0::Compiler: expected '(' after 'guard'");
+                const ExprVal cond = parse_expr();
+                expect(TokKind::RParen, "l0::Compiler: expected ')' after guard condition");
+                expect(TokKind::Semi, "l0::Compiler: expected ';' after guard(cond)");
+                if (!ir.has_guard) {
+                    ir.guard_reg = cond.reg;
+                    ir.has_guard = true;
+                } else {
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::BitOr, ValueType::Bool, dst, ir.guard_reg, cond.reg, 0, 0, {}});
+                    ir.guard_reg = dst;
+                }
+                return;
+            }
+
             const auto name = cur.text;
             const int idx = find_var(name);
             if (idx < 0) throw "l0::Compiler: reference to undefined variable in statement";
@@ -664,50 +501,27 @@ struct Compiler {
                 advance();
 
                 auto& v = vars[static_cast<std::size_t>(idx)];
-                // Handle method call: tx.stage(v), tx.stage_if(c, v), tx.commit(), rx.commit(), sq.write(v)
+#if L0_HAS_HANDLES
                 if (cur.kind == TokKind::LParen) {
-                    advance();
-                    if (v.type == ValueType::SpscTx && member == "stage") {
-                        const ExprVal val = parse_expr();
-                        expect(TokKind::RParen, "l0::Compiler: expected ')' after stage(v)");
-                        expect(TokKind::Semi, "l0::Compiler: expected ';' after stage(v)");
-                        emit(Inst{Op::SpscStage, ValueType::U64, 0, static_cast<uint16_t>(v.param_idx), val.reg, 0, 0, {}});
-                        return;
-                    }
-                    if (v.type == ValueType::SpscTx && member == "stage_if") {
-                        const ExprVal cond = parse_expr();
-                        expect(TokKind::Comma, "l0::Compiler: expected ',' in stage_if(c, v)");
-                        const ExprVal val = parse_expr();
-                        expect(TokKind::RParen, "l0::Compiler: expected ')' after stage_if(c, v)");
-                        expect(TokKind::Semi, "l0::Compiler: expected ';' after stage_if(c, v)");
-                        emit(Inst{Op::SpscStageIf, ValueType::U64, 0, static_cast<uint16_t>(v.param_idx), cond.reg, val.reg, 0, {}});
-                        return;
-                    }
-                    if (v.type == ValueType::SpscTx && member == "commit") {
-                        expect(TokKind::RParen, "l0::Compiler: expected ')' after tx.commit()");
-                        expect(TokKind::Semi, "l0::Compiler: expected ';' after tx.commit()");
-                        v.committed = true;
-                        emit(Inst{Op::SpscCommitTx, ValueType::U64, 0, static_cast<uint16_t>(v.param_idx), 0, 0, 0, {}});
-                        return;
-                    }
-                    if (v.type == ValueType::SpscRx && member == "commit") {
-                        expect(TokKind::RParen, "l0::Compiler: expected ')' after rx.commit()");
-                        expect(TokKind::Semi, "l0::Compiler: expected ';' after rx.commit()");
-                        v.committed = true;
-                        emit(Inst{Op::SpscCommitRx, ValueType::U64, 0, static_cast<uint16_t>(v.param_idx), 0, 0, 0, {}});
-                        return;
-                    }
-                    if (v.type == ValueType::SeqLockTx && member == "write") {
-                        const ExprVal val = parse_expr();
-                        expect(TokKind::RParen, "l0::Compiler: expected ')' after sq.write(v)");
-                        expect(TokKind::Semi, "l0::Compiler: expected ';' after sq.write(v)");
-                        emit(Inst{Op::SeqWrite, ValueType::U64, 0, static_cast<uint16_t>(v.param_idx), val.reg, 0, 0, {}});
-                        return;
-                    }
-                    throw "l0::Compiler: unknown handle method call";
+                    parse_handle_stmt_call_ext(*this, v, member);
+                    return;
                 }
-
-                // Bitfield masked field write: `bf.field = val;`
+#endif
+                if (v.type == ValueType::OutRec) {
+                    expect(TokKind::Assign, "l0::Compiler: expected '=' after out_rec field");
+                    const ExprVal rhs = parse_expr();
+                    expect(TokKind::Semi, "l0::Compiler: expected ';' after out_rec field write");
+                    bool updated = false;
+                    for (std::size_t fi = 0; fi < ir.out_field_count; ++fi) {
+                        if (ir.out_fields[fi].name == member) { ir.out_fields[fi].reg = rhs.reg; updated = true; break; }
+                    }
+                    if (!updated) {
+                        if (ir.out_field_count >= ir.out_fields.size()) throw "l0::Compiler: too many out_rec fields written";
+                        ir.out_fields[ir.out_field_count++] = RecFieldRef{FixedName<24>(member), rhs.reg};
+                    }
+                    return;
+                }
+#if L0_HAS_HANDLES
                 if (!v.is_mut) throw "l0::Compiler: cannot mutate field of immutable bitfield (declare with 'let mut')";
                 const BitFieldField f = find_bf_field(v.bf_idx, member);
                 expect(TokKind::Assign, "l0::Compiler: expected '=' in bitfield field write");
@@ -715,6 +529,9 @@ struct Compiler {
                 expect(TokKind::Semi, "l0::Compiler: expected ';' after bitfield field write");
                 emit(Inst{Op::BitInsert, ValueType::U64, v.reg, rhs.reg, f.offset, f.width, 0, {}});
                 return;
+#else
+                throw "l0::Compiler: unsupported member write";
+#endif
             }
 
             if (!vars[static_cast<std::size_t>(idx)].is_mut) {
@@ -731,12 +548,8 @@ struct Compiler {
         throw "l0::Compiler: unexpected token at start of statement";
     }
 
-    // Precedence climbing:
-    // parse_expr -> parse_bitor -> parse_bitxor -> parse_bitand -> parse_cmp -> parse_shift -> parse_add -> parse_mul -> parse_unary -> parse_primary
     consteval ExprVal parse_expr() {
-        if (cur.kind == TokKind::If) {
-            return parse_branchless_if();
-        }
+        if (cur.kind == TokKind::If) return parse_branchless_if();
         return parse_bitor();
     }
 
@@ -766,14 +579,8 @@ struct Compiler {
         while (cur.kind == TokKind::Pipe) {
             advance();
             const ExprVal rhs = parse_bitxor();
-            if (lhs.is_const && rhs.is_const) {
-                ++ir.const_folds;
-                lhs = emit_imm(lhs.const_val | rhs.const_val, lhs.type);
-            } else {
-                const uint16_t dst = alloc_reg();
-                emit(Inst{Op::BitOr, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-                lhs = ExprVal{dst, lhs.type, false, 0};
-            }
+            if (lhs.is_const && rhs.is_const) { ++ir.const_folds; lhs = emit_imm(lhs.const_val | rhs.const_val, lhs.type); }
+            else { const uint16_t dst = alloc_reg(); emit(Inst{Op::BitOr, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}}); lhs = ExprVal{dst, lhs.type, false, 0}; }
         }
         return lhs;
     }
@@ -783,14 +590,8 @@ struct Compiler {
         while (cur.kind == TokKind::Caret) {
             advance();
             const ExprVal rhs = parse_bitand();
-            if (lhs.is_const && rhs.is_const) {
-                ++ir.const_folds;
-                lhs = emit_imm(lhs.const_val ^ rhs.const_val, lhs.type);
-            } else {
-                const uint16_t dst = alloc_reg();
-                emit(Inst{Op::BitXor, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-                lhs = ExprVal{dst, lhs.type, false, 0};
-            }
+            if (lhs.is_const && rhs.is_const) { ++ir.const_folds; lhs = emit_imm(lhs.const_val ^ rhs.const_val, lhs.type); }
+            else { const uint16_t dst = alloc_reg(); emit(Inst{Op::BitXor, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}}); lhs = ExprVal{dst, lhs.type, false, 0}; }
         }
         return lhs;
     }
@@ -800,14 +601,8 @@ struct Compiler {
         while (cur.kind == TokKind::Amp) {
             advance();
             const ExprVal rhs = parse_cmp();
-            if (lhs.is_const && rhs.is_const) {
-                ++ir.const_folds;
-                lhs = emit_imm(lhs.const_val & rhs.const_val, lhs.type);
-            } else {
-                const uint16_t dst = alloc_reg();
-                emit(Inst{Op::BitAnd, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-                lhs = ExprVal{dst, lhs.type, false, 0};
-            }
+            if (lhs.is_const && rhs.is_const) { ++ir.const_folds; lhs = emit_imm(lhs.const_val & rhs.const_val, lhs.type); }
+            else { const uint16_t dst = alloc_reg(); emit(Inst{Op::BitAnd, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}}); lhs = ExprVal{dst, lhs.type, false, 0}; }
         }
         return lhs;
     }
@@ -820,19 +615,49 @@ struct Compiler {
             const TokKind opk = cur.kind;
             advance();
             const ExprVal rhs = parse_shift();
-            Op op = Op::Eq;
-            switch (opk) {
-                case TokKind::EqEq:   op = Op::Eq; break;
-                case TokKind::BangEq: op = Op::Ne; break;
-                case TokKind::Lt:     op = Op::Lt; break;
-                case TokKind::Le:     op = Op::Le; break;
-                case TokKind::Gt:     op = Op::Gt; break;
-                case TokKind::Ge:     op = Op::Ge; break;
-                default: break;
+            const ValueType cmp_t = (is_float_type(lhs.type) || is_float_type(rhs.type))
+                ? ValueType::F64
+                : ((is_signed_type(lhs.type) || is_signed_type(rhs.type)) ? ValueType::I64 : ValueType::U64);
+            if (lhs.is_const && rhs.is_const) {
+                ++ir.const_folds;
+                bool res = false;
+                if (is_float_type(cmp_t)) {
+                    const double a = std::bit_cast<double>(lhs.const_val), b = std::bit_cast<double>(rhs.const_val);
+                    if (opk == TokKind::EqEq) res = (a == b);
+                    else if (opk == TokKind::BangEq) res = (a != b);
+                    else if (opk == TokKind::Lt) res = (a < b);
+                    else if (opk == TokKind::Le) res = (a <= b);
+                    else if (opk == TokKind::Gt) res = (a > b);
+                    else res = (a >= b);
+                } else if (is_signed_type(cmp_t)) {
+                    const int64_t a = static_cast<int64_t>(lhs.const_val), b = static_cast<int64_t>(rhs.const_val);
+                    if (opk == TokKind::EqEq) res = (a == b);
+                    else if (opk == TokKind::BangEq) res = (a != b);
+                    else if (opk == TokKind::Lt) res = (a < b);
+                    else if (opk == TokKind::Le) res = (a <= b);
+                    else if (opk == TokKind::Gt) res = (a > b);
+                    else res = (a >= b);
+                } else {
+                    const uint64_t a = lhs.const_val, b = rhs.const_val;
+                    if (opk == TokKind::EqEq) res = (a == b);
+                    else if (opk == TokKind::BangEq) res = (a != b);
+                    else if (opk == TokKind::Lt) res = (a < b);
+                    else if (opk == TokKind::Le) res = (a <= b);
+                    else if (opk == TokKind::Gt) res = (a > b);
+                    else res = (a >= b);
+                }
+                lhs = emit_imm(res ? 1ULL : 0ULL, ValueType::Bool);
+            } else {
+                const uint16_t dst = alloc_reg();
+                Op op = Op::Eq;
+                if (opk == TokKind::BangEq) op = Op::Ne;
+                else if (opk == TokKind::Lt) op = Op::Lt;
+                else if (opk == TokKind::Le) op = Op::Le;
+                else if (opk == TokKind::Gt) op = Op::Gt;
+                else if (opk == TokKind::Ge) op = Op::Ge;
+                emit(Inst{op, cmp_t, dst, lhs.reg, rhs.reg, 0, 0, {}});
+                lhs = ExprVal{dst, ValueType::Bool, false, 0};
             }
-            const uint16_t dst = alloc_reg();
-            emit(Inst{op, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-            lhs = ExprVal{dst, ValueType::Bool, false, 0};
         }
         return lhs;
     }
@@ -845,10 +670,12 @@ struct Compiler {
             const ExprVal rhs = parse_add();
             if (lhs.is_const && rhs.is_const) {
                 ++ir.const_folds;
-                const uint64_t v = (opk == TokKind::Shl)
-                    ? (lhs.const_val << (rhs.const_val & 63U))
-                    : (lhs.const_val >> (rhs.const_val & 63U));
-                lhs = emit_imm(v, lhs.type);
+                const uint64_t sh = rhs.const_val & 63ULL;
+                lhs = emit_imm(opk == TokKind::Shl ? (lhs.const_val << sh) : (lhs.const_val >> sh), lhs.type);
+            } else if (opk == TokKind::Shr && rhs.is_const) {
+                const uint16_t dst = alloc_reg();
+                emit(Inst{Op::ShrImm, lhs.type, dst, lhs.reg, 0, 0, rhs.const_val & 63ULL, {}});
+                lhs = ExprVal{dst, lhs.type, false, 0};
             } else {
                 const uint16_t dst = alloc_reg();
                 emit(Inst{opk == TokKind::Shl ? Op::Shl : Op::Shr, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
@@ -864,21 +691,19 @@ struct Compiler {
             const TokKind opk = cur.kind;
             advance();
             const ExprVal rhs = parse_mul();
-            if (lhs.is_const && rhs.is_const && !is_float_type(lhs.type)) {
+            const ValueType rt = (is_float_type(lhs.type) || is_float_type(rhs.type)) ? ValueType::F64 : lhs.type;
+            if (lhs.is_const && rhs.is_const) {
                 ++ir.const_folds;
-                const uint64_t v = (opk == TokKind::Plus)
-                    ? (lhs.const_val + rhs.const_val)
-                    : (lhs.const_val - rhs.const_val);
-                lhs = emit_imm(v, lhs.type);
-            } else if (lhs.is_const && rhs.is_const && is_float_type(lhs.type)) {
-                ++ir.const_folds;
-                const double a = std::bit_cast<double>(lhs.const_val);
-                const double b = std::bit_cast<double>(rhs.const_val);
-                lhs = emit_imm(std::bit_cast<uint64_t>(opk == TokKind::Plus ? (a + b) : (a - b)), ValueType::F64);
+                if (is_float_type(rt)) {
+                    const double a = std::bit_cast<double>(lhs.const_val), b = std::bit_cast<double>(rhs.const_val);
+                    lhs = emit_imm(std::bit_cast<uint64_t>(opk == TokKind::Plus ? (a + b) : (a - b)), ValueType::F64);
+                } else {
+                    lhs = emit_imm(opk == TokKind::Plus ? (lhs.const_val + rhs.const_val) : (lhs.const_val - rhs.const_val), rt);
+                }
             } else {
                 const uint16_t dst = alloc_reg();
-                emit(Inst{opk == TokKind::Plus ? Op::Add : Op::Sub, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-                lhs = ExprVal{dst, lhs.type, false, 0};
+                emit(Inst{opk == TokKind::Plus ? Op::Add : Op::Sub, rt, dst, lhs.reg, rhs.reg, 0, 0, {}});
+                lhs = ExprVal{dst, rt, false, 0};
             }
         }
         return lhs;
@@ -890,64 +715,54 @@ struct Compiler {
             const TokKind opk = cur.kind;
             advance();
             const ExprVal rhs = parse_unary();
-
+            const ValueType rt = (is_float_type(lhs.type) || is_float_type(rhs.type)) ? ValueType::F64 : lhs.type;
             if (opk == TokKind::Star) {
-                if (lhs.is_const && rhs.is_const && !is_float_type(lhs.type)) {
-                    ++ir.const_folds;
-                    lhs = emit_imm(lhs.const_val * rhs.const_val, lhs.type);
-                } else if (lhs.is_const && rhs.is_const && is_float_type(lhs.type)) {
-                    ++ir.const_folds;
-                    const double v = std::bit_cast<double>(lhs.const_val) * std::bit_cast<double>(rhs.const_val);
-                    lhs = emit_imm(std::bit_cast<uint64_t>(v), ValueType::F64);
-                } else {
-                    const uint16_t dst = alloc_reg();
-                    emit(Inst{Op::Mul, lhs.type, dst, lhs.reg, rhs.reg, 0, 0, {}});
-                    lhs = ExprVal{dst, lhs.type, false, 0};
-                }
-            } else if (opk == TokKind::Slash && is_float_type(lhs.type)) {
                 if (lhs.is_const && rhs.is_const) {
                     ++ir.const_folds;
-                    const double v = std::bit_cast<double>(lhs.const_val) / std::bit_cast<double>(rhs.const_val);
-                    lhs = emit_imm(std::bit_cast<uint64_t>(v), ValueType::F64);
+                    if (is_float_type(rt)) {
+                        lhs = emit_imm(std::bit_cast<uint64_t>(std::bit_cast<double>(lhs.const_val) * std::bit_cast<double>(rhs.const_val)), ValueType::F64);
+                    } else {
+                        lhs = emit_imm(lhs.const_val * rhs.const_val, rt);
+                    }
+                } else {
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::Mul, rt, dst, lhs.reg, rhs.reg, 0, 0, {}});
+                    lhs = ExprVal{dst, rt, false, 0};
+                }
+            } else if (opk == TokKind::Slash && is_float_type(rt)) {
+                if (lhs.is_const && rhs.is_const) {
+                    ++ir.const_folds;
+                    lhs = emit_imm(std::bit_cast<uint64_t>(std::bit_cast<double>(lhs.const_val) / std::bit_cast<double>(rhs.const_val)), ValueType::F64);
                 } else {
                     const uint16_t dst = alloc_reg();
                     emit(Inst{Op::FDiv, ValueType::F64, dst, lhs.reg, rhs.reg, 0, 0, {}});
                     lhs = ExprVal{dst, ValueType::F64, false, 0};
                 }
             } else {
-                // Division or modulo: L0 requires a compile-time constant divisor so it
-                // ALWAYS lowers to magic-number multiply-shift or bit-shift (never hardware div).
-                if (!rhs.is_const) {
-                    throw "l0::Compiler: division/modulo divisor must be a compile-time constant for magic-number lowering";
-                }
-                if (rhs.const_val == 0) {
-                    throw "l0::Compiler: division or modulo by zero";
-                }
+                if (!rhs.is_const) throw "l0::Compiler: integer division/modulo divisor must be a compile-time constant";
+                if (rhs.const_val == 0) throw "l0::Compiler: division or modulo by zero";
                 if (lhs.is_const) {
                     ++ir.const_folds;
-                    const uint64_t v = (opk == TokKind::Slash)
-                        ? (lhs.const_val / rhs.const_val)
-                        : (lhs.const_val % rhs.const_val);
-                    lhs = emit_imm(v, lhs.type);
+                    lhs = emit_imm(opk == TokKind::Slash ? (lhs.const_val / rhs.const_val) : (lhs.const_val % rhs.const_val), lhs.type);
                 } else if (std::has_single_bit(rhs.const_val)) {
                     const uint16_t dst = alloc_reg();
                     if (opk == TokKind::Slash) {
-                        const uint64_t sh = static_cast<uint64_t>(std::countr_zero(rhs.const_val));
-                        emit(Inst{Op::ShrImm, lhs.type, dst, lhs.reg, 0, 0, sh, {}});
+                        emit(Inst{Op::ShrImm, lhs.type, dst, lhs.reg, 0, 0, static_cast<uint64_t>(std::countr_zero(rhs.const_val)), {}});
                     } else {
                         emit(Inst{Op::AndImm, lhs.type, dst, lhs.reg, 0, 0, rhs.const_val - 1ULL, {}});
                     }
                     ++ir.magic_divs_emitted;
                     lhs = ExprVal{dst, lhs.type, false, 0};
                 } else {
+#if L0_HAS_MAGIC_DIV
                     const uint16_t dst = alloc_reg();
                     const MagicDiv64 m = MagicDiv64::make(rhs.const_val);
-                    emit(Inst{
-                        opk == TokKind::Slash ? Op::MagicDivU64 : Op::MagicModU64,
-                        lhs.type, dst, lhs.reg, 0, 0, rhs.const_val, m
-                    });
+                    emit(Inst{opk == TokKind::Slash ? Op::MagicDivU64 : Op::MagicModU64, lhs.type, dst, lhs.reg, 0, 0, rhs.const_val, m});
                     ++ir.magic_divs_emitted;
                     lhs = ExprVal{dst, lhs.type, false, 0};
+#else
+                    throw "l0::Compiler: non-power-of-2 integer division requires <l0/magic_div.h>";
+#endif
                 }
             }
         }
@@ -960,9 +775,7 @@ struct Compiler {
             const ExprVal v = parse_unary();
             if (v.is_const) {
                 ++ir.const_folds;
-                if (is_float_type(v.type)) {
-                    return emit_imm(std::bit_cast<uint64_t>(-std::bit_cast<double>(v.const_val)), ValueType::F64);
-                }
+                if (is_float_type(v.type)) return emit_imm(std::bit_cast<uint64_t>(-std::bit_cast<double>(v.const_val)), ValueType::F64);
                 return emit_imm(static_cast<uint64_t>(-static_cast<int64_t>(v.const_val)), v.type);
             }
             const uint16_t dst = alloc_reg();
@@ -972,10 +785,7 @@ struct Compiler {
         if (cur.kind == TokKind::Tilde) {
             advance();
             const ExprVal v = parse_unary();
-            if (v.is_const) {
-                ++ir.const_folds;
-                return emit_imm(~v.const_val, v.type);
-            }
+            if (v.is_const) { ++ir.const_folds; return emit_imm(~v.const_val, v.type); }
             const uint16_t dst = alloc_reg();
             emit(Inst{Op::BitNot, v.type, dst, v.reg, 0, 0, 0, {}});
             return ExprVal{dst, v.type, false, 0};
@@ -983,10 +793,7 @@ struct Compiler {
         if (cur.kind == TokKind::Bang) {
             advance();
             const ExprVal v = parse_unary();
-            if (v.is_const) {
-                ++ir.const_folds;
-                return emit_imm(v.const_val == 0 ? 1ULL : 0ULL, ValueType::Bool);
-            }
+            if (v.is_const) { ++ir.const_folds; return emit_imm(v.const_val == 0 ? 1ULL : 0ULL, ValueType::Bool); }
             const uint16_t dst = alloc_reg();
             emit(Inst{Op::LogNot, ValueType::Bool, dst, v.reg, 0, 0, 0, {}});
             return ExprVal{dst, ValueType::Bool, false, 0};
@@ -995,24 +802,10 @@ struct Compiler {
     }
 
     consteval ExprVal parse_primary() {
-        if (cur.kind == TokKind::If) {
-            return parse_branchless_if();
-        }
-        if (cur.kind == TokKind::Int) {
-            const uint64_t v = cur.int_val;
-            advance();
-            return emit_imm(v, ValueType::U64);
-        }
-        if (cur.kind == TokKind::Float) {
-            const uint64_t v = cur.int_val;
-            advance();
-            return emit_imm(v, ValueType::F64);
-        }
-        if (cur.kind == TokKind::True || cur.kind == TokKind::False) {
-            const uint64_t v = cur.int_val;
-            advance();
-            return emit_imm(v, ValueType::Bool);
-        }
+        if (cur.kind == TokKind::If)    return parse_branchless_if();
+        if (cur.kind == TokKind::Int)   { const uint64_t v = cur.int_val; advance(); return emit_imm(v, ValueType::U64); }
+        if (cur.kind == TokKind::Float) { const uint64_t v = cur.int_val; advance(); return emit_imm(v, ValueType::F64); }
+        if (cur.kind == TokKind::True || cur.kind == TokKind::False) { const uint64_t v = cur.int_val; advance(); return emit_imm(v, ValueType::Bool); }
         if (cur.kind == TokKind::LParen) {
             advance();
             const ExprVal v = parse_expr();
@@ -1023,91 +816,80 @@ struct Compiler {
             const std::string_view name = cur.text;
             advance();
 
-            // Built-in branchless intrinsics
             if (cur.kind == TokKind::LParen) {
                 advance();
                 if (name == "select") {
-                    const ExprVal c = parse_expr();
-                    expect(TokKind::Comma, "l0::Compiler: expected ',' in select(c, a, b)");
-                    const ExprVal a = parse_expr();
-                    expect(TokKind::Comma, "l0::Compiler: expected ',' in select(c, a, b)");
-                    const ExprVal b = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after select");
+                    const ExprVal c = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in select");
+                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in select");
+                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after select");
                     const uint16_t dst = alloc_reg();
                     emit(Inst{Op::Select, a.type, dst, c.reg, a.reg, b.reg, 0, {}});
                     ++ir.selects_emitted;
                     return ExprVal{dst, a.type, false, 0};
                 }
                 if (name == "min" || name == "max") {
-                    const ExprVal a = parse_expr();
-                    expect(TokKind::Comma, "l0::Compiler: expected ',' in min/max");
-                    const ExprVal b = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after min/max");
+                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in min/max");
+                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after min/max");
                     const uint16_t dst = alloc_reg();
                     emit(Inst{name == "min" ? Op::Min : Op::Max, a.type, dst, a.reg, b.reg, 0, 0, {}});
                     ++ir.selects_emitted;
                     return ExprVal{dst, a.type, false, 0};
                 }
                 if (name == "clamp") {
-                    const ExprVal x = parse_expr();
-                    expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp(x, lo, hi)");
-                    const ExprVal lo = parse_expr();
-                    expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp(x, lo, hi)");
-                    const ExprVal hi = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after clamp");
-                    const uint16_t t = alloc_reg();
-                    emit(Inst{Op::Max, x.type, t, x.reg, lo.reg, 0, 0, {}});
-                    const uint16_t dst = alloc_reg();
-                    emit(Inst{Op::Min, x.type, dst, t, hi.reg, 0, 0, {}});
+                    const ExprVal x  = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp");
+                    const ExprVal lo = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp");
+                    const ExprVal hi = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after clamp");
+                    const uint16_t t = alloc_reg();   emit(Inst{Op::Max, x.type, t, x.reg, lo.reg, 0, 0, {}});
+                    const uint16_t dst = alloc_reg(); emit(Inst{Op::Min, x.type, dst, t, hi.reg, 0, 0, {}});
                     ir.selects_emitted += 2;
                     return ExprVal{dst, x.type, false, 0};
                 }
                 if (name == "abs") {
-                    const ExprVal x = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after abs");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after abs");
                     const uint16_t dst = alloc_reg();
                     const ValueType rt = is_float_type(x.type) ? ValueType::F64 : ValueType::I64;
                     emit(Inst{Op::Abs, rt, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, rt, false, 0};
                 }
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
-                    name == "fast_sin" || name == "fast_cos") {
-                    const ExprVal x = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
+                    name == "fast_sin" || name == "fast_cos" ||
+                    name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp") {
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
-                    if (name == "fast_log")  op = Op::FastLog;
-                    if (name == "fast_sqrt") op = Op::FastSqrt;
-                    if (name == "fast_sin")  op = Op::FastSin;
-                    if (name == "fast_cos")  op = Op::FastCos;
+                    if (name == "fast_log")      op = Op::FastLog;
+                    if (name == "fast_sqrt")     op = Op::FastSqrt;
+                    if (name == "fast_sin")      op = Op::FastSin;
+                    if (name == "fast_cos")      op = Op::FastCos;
+                    if (name == "fast_norm_cdf") op = Op::FastNormCdf;
+                    if (name == "fast_expm1")    op = Op::FastExpm1;
+                    if (name == "fast_rcp")      op = Op::FastRcp;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
                 if (name == "f64") {
-                    const ExprVal x = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after f64()");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after f64()");
                     const uint16_t dst = alloc_reg();
                     emit(Inst{Op::ToF64, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
                 if (name == "u64") {
-                    const ExprVal x = parse_expr();
-                    expect(TokKind::RParen, "l0::Compiler: expected ')' after u64()");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after u64()");
                     const uint16_t dst = alloc_reg();
                     emit(Inst{Op::ToU64, ValueType::U64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::U64, false, 0};
                 }
-                // BitField constructor cast: `WireHeader(raw_u64)`
+#if L0_HAS_HANDLES
                 const int8_t bfi = find_bitfield(name);
                 if (bfi >= 0) {
                     const ExprVal x = parse_expr();
                     expect(TokKind::RParen, "l0::Compiler: expected ')' after bitfield constructor");
                     return ExprVal{x.reg, ValueType::BitField, x.is_const, x.const_val, bfi};
                 }
+#endif
                 throw "l0::Compiler: unknown built-in function";
             }
 
-            // Variable lookup + optional `.field` or `.read()`
             const int idx = find_var(name);
             if (idx < 0) throw "l0::Compiler: reference to undefined variable";
             const auto& v = vars[static_cast<std::size_t>(idx)];
@@ -1117,6 +899,7 @@ struct Compiler {
                 if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected field or method name after '.'";
                 const std::string_view member = cur.text;
                 advance();
+#if L0_HAS_HANDLES
                 if (cur.kind == TokKind::LParen) {
                     advance();
                     if (v.type == ValueType::SeqLockRx && member == "read") {
@@ -1127,11 +910,23 @@ struct Compiler {
                     }
                     throw "l0::Compiler: unknown expression method call";
                 }
-                // Bitfield field read: `bf.field`
+#endif
+                if (v.type == ValueType::InRec) {
+                    const int existing = ir.find_in_field(member);
+                    if (existing >= 0) return ExprVal{static_cast<uint16_t>(existing), ValueType::F64, false, 0};
+                    if (ir.in_field_count >= kMaxRecFields) throw "l0::Compiler: too many in_rec fields referenced";
+                    const uint16_t dst = alloc_reg();
+                    ir.in_fields[ir.in_field_count++] = RecFieldRef{FixedName<24>(member), dst};
+                    return ExprVal{dst, ValueType::F64, false, 0};
+                }
+#if L0_HAS_HANDLES
                 const BitFieldField f = find_bf_field(v.bf_idx, member);
                 const uint16_t dst = alloc_reg();
                 emit(Inst{Op::BitExtract, ValueType::U64, dst, v.reg, f.offset, f.width, 0, {}});
                 return ExprVal{dst, ValueType::U64, false, 0};
+#else
+                throw "l0::Compiler: unsupported field read";
+#endif
             }
 
             return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx};
@@ -1146,39 +941,32 @@ consteval CompiledIR compile_ir(std::string_view src) {
     return c.compile_program();
 }
 
-/// Execute a single IR instruction (used both in straight-line template lowering and in trace mode).
+/// Execute a single scalar IR instruction.
 template <Inst I, std::size_t NRegs>
 [[gnu::always_inline]] constexpr void exec_inst(std::array<uint64_t, NRegs>& r) noexcept {
-    if constexpr (I.op == Op::Nop) {
+    if constexpr (I.op == Op::Nop || I.op == Op::Ret) {
         // nothing
     } else if constexpr (I.op == Op::LoadImm) {
         r[I.dst] = I.imm;
     } else if constexpr (I.op == Op::Mov) {
         r[I.dst] = r[I.src1];
     } else if constexpr (I.op == Op::Add) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) + std::bit_cast<double>(r[I.src2]));
-        } else {
-            r[I.dst] = r[I.src1] + r[I.src2];
-        }
+        if constexpr (is_float_type(I.type)) r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) + std::bit_cast<double>(r[I.src2]));
+        else r[I.dst] = r[I.src1] + r[I.src2];
     } else if constexpr (I.op == Op::Sub) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) - std::bit_cast<double>(r[I.src2]));
-        } else {
-            r[I.dst] = r[I.src1] - r[I.src2];
-        }
+        if constexpr (is_float_type(I.type)) r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) - std::bit_cast<double>(r[I.src2]));
+        else r[I.dst] = r[I.src1] - r[I.src2];
     } else if constexpr (I.op == Op::Mul) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) * std::bit_cast<double>(r[I.src2]));
-        } else {
-            r[I.dst] = r[I.src1] * r[I.src2];
-        }
+        if constexpr (is_float_type(I.type)) r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) * std::bit_cast<double>(r[I.src2]));
+        else r[I.dst] = r[I.src1] * r[I.src2];
     } else if constexpr (I.op == Op::FDiv) {
         r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) / std::bit_cast<double>(r[I.src2]));
+#if L0_HAS_MAGIC_DIV
     } else if constexpr (I.op == Op::MagicDivU64) {
         r[I.dst] = I.magic.div(r[I.src1]);
     } else if constexpr (I.op == Op::MagicModU64) {
         r[I.dst] = I.magic.mod(r[I.src1]);
+#endif
     } else if constexpr (I.op == Op::ShrImm) {
         r[I.dst] = r[I.src1] >> I.imm;
     } else if constexpr (I.op == Op::AndImm) {
@@ -1194,11 +982,8 @@ template <Inst I, std::size_t NRegs>
     } else if constexpr (I.op == Op::Shr) {
         r[I.dst] = r[I.src1] >> (r[I.src2] & 63ULL);
     } else if constexpr (I.op == Op::Neg) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = std::bit_cast<uint64_t>(-std::bit_cast<double>(r[I.src1]));
-        } else {
-            r[I.dst] = static_cast<uint64_t>(-static_cast<int64_t>(r[I.src1]));
-        }
+        if constexpr (is_float_type(I.type)) r[I.dst] = std::bit_cast<uint64_t>(-std::bit_cast<double>(r[I.src1]));
+        else r[I.dst] = static_cast<uint64_t>(-static_cast<int64_t>(r[I.src1]));
     } else if constexpr (I.op == Op::BitNot) {
         r[I.dst] = ~r[I.src1];
     } else if constexpr (I.op == Op::LogNot) {
@@ -1208,43 +993,26 @@ template <Inst I, std::size_t NRegs>
     } else if constexpr (I.op == Op::Ne) {
         r[I.dst] = (r[I.src1] != r[I.src2]) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Lt) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = (std::bit_cast<double>(r[I.src1]) < std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
-        } else if constexpr (is_signed_type(I.type)) {
-            r[I.dst] = (static_cast<int64_t>(r[I.src1]) < static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
-        } else {
-            r[I.dst] = (r[I.src1] < r[I.src2]) ? 1ULL : 0ULL;
-        }
+        if constexpr (is_float_type(I.type))       r[I.dst] = (std::bit_cast<double>(r[I.src1]) < std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+        else if constexpr (is_signed_type(I.type)) r[I.dst] = (static_cast<int64_t>(r[I.src1]) < static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
+        else                                       r[I.dst] = (r[I.src1] < r[I.src2]) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Le) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = (std::bit_cast<double>(r[I.src1]) <= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
-        } else if constexpr (is_signed_type(I.type)) {
-            r[I.dst] = (static_cast<int64_t>(r[I.src1]) <= static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
-        } else {
-            r[I.dst] = (r[I.src1] <= r[I.src2]) ? 1ULL : 0ULL;
-        }
+        if constexpr (is_float_type(I.type))       r[I.dst] = (std::bit_cast<double>(r[I.src1]) <= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+        else if constexpr (is_signed_type(I.type)) r[I.dst] = (static_cast<int64_t>(r[I.src1]) <= static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
+        else                                       r[I.dst] = (r[I.src1] <= r[I.src2]) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Gt) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = (std::bit_cast<double>(r[I.src1]) > std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
-        } else if constexpr (is_signed_type(I.type)) {
-            r[I.dst] = (static_cast<int64_t>(r[I.src1]) > static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
-        } else {
-            r[I.dst] = (r[I.src1] > r[I.src2]) ? 1ULL : 0ULL;
-        }
+        if constexpr (is_float_type(I.type))       r[I.dst] = (std::bit_cast<double>(r[I.src1]) > std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+        else if constexpr (is_signed_type(I.type)) r[I.dst] = (static_cast<int64_t>(r[I.src1]) > static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
+        else                                       r[I.dst] = (r[I.src1] > r[I.src2]) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Ge) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = (std::bit_cast<double>(r[I.src1]) >= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
-        } else if constexpr (is_signed_type(I.type)) {
-            r[I.dst] = (static_cast<int64_t>(r[I.src1]) >= static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
-        } else {
-            r[I.dst] = (r[I.src1] >= r[I.src2]) ? 1ULL : 0ULL;
-        }
+        if constexpr (is_float_type(I.type))       r[I.dst] = (std::bit_cast<double>(r[I.src1]) >= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+        else if constexpr (is_signed_type(I.type)) r[I.dst] = (static_cast<int64_t>(r[I.src1]) >= static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
+        else                                       r[I.dst] = (r[I.src1] >= r[I.src2]) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Select) {
         r[I.dst] = l0::select(r[I.src1] != 0, r[I.src2], r[I.src3]);
     } else if constexpr (I.op == Op::Min) {
         if constexpr (is_float_type(I.type)) {
-            const double a = std::bit_cast<double>(r[I.src1]);
-            const double b = std::bit_cast<double>(r[I.src2]);
+            const double a = std::bit_cast<double>(r[I.src1]), b = std::bit_cast<double>(r[I.src2]);
             r[I.dst] = std::bit_cast<uint64_t>(a < b ? a : b);
         } else if constexpr (is_signed_type(I.type)) {
             r[I.dst] = static_cast<uint64_t>(l0::min_bl(static_cast<int64_t>(r[I.src1]), static_cast<int64_t>(r[I.src2])));
@@ -1253,8 +1021,7 @@ template <Inst I, std::size_t NRegs>
         }
     } else if constexpr (I.op == Op::Max) {
         if constexpr (is_float_type(I.type)) {
-            const double a = std::bit_cast<double>(r[I.src1]);
-            const double b = std::bit_cast<double>(r[I.src2]);
+            const double a = std::bit_cast<double>(r[I.src1]), b = std::bit_cast<double>(r[I.src2]);
             r[I.dst] = std::bit_cast<uint64_t>(a > b ? a : b);
         } else if constexpr (is_signed_type(I.type)) {
             r[I.dst] = static_cast<uint64_t>(l0::max_bl(static_cast<int64_t>(r[I.src1]), static_cast<int64_t>(r[I.src2])));
@@ -1262,11 +1029,8 @@ template <Inst I, std::size_t NRegs>
             r[I.dst] = l0::max_bl(r[I.src1], r[I.src2]);
         }
     } else if constexpr (I.op == Op::Abs) {
-        if constexpr (is_float_type(I.type)) {
-            r[I.dst] = r[I.src1] & 0x7FFFFFFFFFFFFFFFULL; // branchless IEEE-754 sign-bit clear
-        } else {
-            r[I.dst] = static_cast<uint64_t>(l0::abs_bl(static_cast<int64_t>(r[I.src1])));
-        }
+        if constexpr (is_float_type(I.type)) r[I.dst] = r[I.src1] & 0x7FFFFFFFFFFFFFFFULL;
+        else r[I.dst] = static_cast<uint64_t>(l0::abs_bl(static_cast<int64_t>(r[I.src1])));
     } else if constexpr (I.op == Op::FastExp) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_exp(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastLog) {
@@ -1274,13 +1038,17 @@ template <Inst I, std::size_t NRegs>
     } else if constexpr (I.op == Op::FastSqrt) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastSin) {
-        double s = 0.0, c = 0.0;
-        l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
+        double s = 0.0, c = 0.0; l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
         r[I.dst] = std::bit_cast<uint64_t>(s);
     } else if constexpr (I.op == Op::FastCos) {
-        double s = 0.0, c = 0.0;
-        l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
+        double s = 0.0, c = 0.0; l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
         r[I.dst] = std::bit_cast<uint64_t>(c);
+    } else if constexpr (I.op == Op::FastNormCdf) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_norm_cdf(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastExpm1) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_expm1(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastRcp) {
+        r[I.dst] = std::bit_cast<uint64_t>(1.0 / std::bit_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::ToF64) {
         r[I.dst] = std::bit_cast<uint64_t>(static_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::ToU64) {
@@ -1297,45 +1065,13 @@ template <Inst I, std::size_t NRegs>
     } else if constexpr (I.op == Op::BitInsert) {
         constexpr uint64_t mask = (I.src3 >= 64) ? ~0ULL : ((1ULL << I.src3) - 1ULL);
         r[I.dst] = (r[I.dst] & ~(mask << I.src2)) | ((r[I.src1] & mask) << I.src2);
-    } else if constexpr (I.op == Op::Ret) {
-        // Return value is already in r[I.src1]
     }
 }
 
-/// Execute a single IR instruction with access to host module handles (SPSC, SeqLock, Map).
-template <Inst I, std::size_t NRegs, typename ArgsTuple>
-[[gnu::always_inline]] constexpr void exec_inst_with_handles(
-    std::array<uint64_t, NRegs>& r, ArgsTuple& handles) noexcept {
-    if constexpr (I.op == Op::SpscTryPop) {
-        auto [ok, val] = std::get<I.src1>(handles).try_pop();
-        r[I.dst]  = ok ? 1ULL : 0ULL;
-        r[I.src2] = static_cast<uint64_t>(val);
-    } else if constexpr (I.op == Op::SpscStage) {
-        using VT = typename std::remove_cvref_t<decltype(std::get<I.src1>(handles))>::value_type;
-        (void)std::get<I.src1>(handles).stage(static_cast<VT>(r[I.src2]));
-    } else if constexpr (I.op == Op::SpscStageIf) {
-        using VT = typename std::remove_cvref_t<decltype(std::get<I.src1>(handles))>::value_type;
-        (void)std::get<I.src1>(handles).stage_if(r[I.src2] != 0, static_cast<VT>(r[I.src3]));
-    } else if constexpr (I.op == Op::SpscCommitRx || I.op == Op::SpscCommitTx) {
-        (void)std::get<I.src1>(handles).commit();
-    } else if constexpr (I.op == Op::SeqRead) {
-        r[I.dst] = static_cast<uint64_t>(std::get<I.src1>(handles).read());
-    } else if constexpr (I.op == Op::SeqWrite) {
-        using VT = typename std::remove_cvref_t<decltype(std::get<I.src1>(handles))>::value_type;
-        std::get<I.src1>(handles).write(static_cast<VT>(r[I.src2]));
-    } else if constexpr (I.op == Op::MapFind) {
-        auto [ok, val] = std::get<I.src1>(handles).find(r[I.src2]);
-        r[I.dst]  = ok ? 1ULL : 0ULL;
-        r[I.src3] = static_cast<uint64_t>(val);
-    } else {
-        exec_inst<I>(r);
-    }
-}
-
-template <CompiledIR IR, std::size_t NRegs, typename ArgsTuple, std::size_t... PCs>
-[[gnu::always_inline]] constexpr void run_straight_line_handles_seq(
-    std::array<uint64_t, NRegs>& regs, ArgsTuple& handles, std::index_sequence<PCs...>) noexcept {
-    (exec_inst_with_handles<IR.insts[PCs]>(regs, handles), ...);
+template <CompiledIR IR, std::size_t StartPC, std::size_t NRegs, std::size_t... Offs>
+[[gnu::always_inline]] constexpr void run_straight_line_range(
+    std::array<uint64_t, NRegs>& regs, std::index_sequence<Offs...>) noexcept {
+    (exec_inst<IR.insts[StartPC + Offs]>(regs), ...);
 }
 
 template <CompiledIR IR, std::size_t NRegs, std::size_t... PCs>
@@ -1344,112 +1080,13 @@ template <CompiledIR IR, std::size_t NRegs, std::size_t... PCs>
     (exec_inst<IR.insts[PCs]>(regs), ...);
 }
 
-/// Hardware-aware SoA vector register file for invisible auto-SIMD batch execution.
-template <std::size_t NRegs, std::size_t Lanes>
-struct alignas(hw::VEC_BYTES) VecRegFile {
-    alignas(hw::VEC_BYTES) std::array<std::array<uint64_t, Lanes>, NRegs> r{};
-};
-
-/// Execute a single IR instruction across all `Lanes` simultaneously (branchless, auto-vectorized).
-template <Inst I, std::size_t NRegs, std::size_t Lanes>
-[[gnu::always_inline]] inline void exec_inst_vec(VecRegFile<NRegs, Lanes>& f) noexcept {
-    auto& r = f.r;
-    if constexpr (I.op == Op::Nop || I.op == Op::Ret) {
-        // nothing
-    } else if constexpr (I.op == Op::LoadImm) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = I.imm;
-    } else if constexpr (I.op == Op::Mov) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l];
-    } else if constexpr (I.op == Op::Add) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] + r[I.src2][l];
-    } else if constexpr (I.op == Op::Sub) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] - r[I.src2][l];
-    } else if constexpr (I.op == Op::Mul) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] * r[I.src2][l];
-    } else if constexpr (I.op == Op::MagicDivU64) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = I.magic.div(r[I.src1][l]);
-    } else if constexpr (I.op == Op::MagicModU64) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = I.magic.mod(r[I.src1][l]);
-    } else if constexpr (I.op == Op::ShrImm) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] >> I.imm;
-    } else if constexpr (I.op == Op::AndImm) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] & I.imm;
-    } else if constexpr (I.op == Op::BitAnd) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] & r[I.src2][l];
-    } else if constexpr (I.op == Op::BitOr) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] | r[I.src2][l];
-    } else if constexpr (I.op == Op::BitXor) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] ^ r[I.src2][l];
-    } else if constexpr (I.op == Op::Shl) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] << (r[I.src2][l] & 63ULL);
-    } else if constexpr (I.op == Op::Shr) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = r[I.src1][l] >> (r[I.src2][l] & 63ULL);
-    } else if constexpr (I.op == Op::Neg) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = static_cast<uint64_t>(-static_cast<int64_t>(r[I.src1][l]));
-    } else if constexpr (I.op == Op::BitNot) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = ~r[I.src1][l];
-    } else if constexpr (I.op == Op::LogNot) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = (r[I.src1][l] == 0) ? 1ULL : 0ULL;
-    } else if constexpr (I.op == Op::Eq) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = (r[I.src1][l] == r[I.src2][l]) ? 1ULL : 0ULL;
-    } else if constexpr (I.op == Op::Ne) {
-        for (std::size_t l = 0; l < Lanes; ++l) r[I.dst][l] = (r[I.src1][l] != r[I.src2][l]) ? 1ULL : 0ULL;
-    } else if constexpr (I.op == Op::Lt) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = (static_cast<int64_t>(r[I.src1][l]) < static_cast<int64_t>(r[I.src2][l])) ? 1ULL : 0ULL;
-            else
-                r[I.dst][l] = (r[I.src1][l] < r[I.src2][l]) ? 1ULL : 0ULL;
-        }
-    } else if constexpr (I.op == Op::Le) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = (static_cast<int64_t>(r[I.src1][l]) <= static_cast<int64_t>(r[I.src2][l])) ? 1ULL : 0ULL;
-            else
-                r[I.dst][l] = (r[I.src1][l] <= r[I.src2][l]) ? 1ULL : 0ULL;
-        }
-    } else if constexpr (I.op == Op::Gt) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = (static_cast<int64_t>(r[I.src1][l]) > static_cast<int64_t>(r[I.src2][l])) ? 1ULL : 0ULL;
-            else
-                r[I.dst][l] = (r[I.src1][l] > r[I.src2][l]) ? 1ULL : 0ULL;
-        }
-    } else if constexpr (I.op == Op::Ge) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = (static_cast<int64_t>(r[I.src1][l]) >= static_cast<int64_t>(r[I.src2][l])) ? 1ULL : 0ULL;
-            else
-                r[I.dst][l] = (r[I.src1][l] >= r[I.src2][l]) ? 1ULL : 0ULL;
-        }
-    } else if constexpr (I.op == Op::Select) {
-        for (std::size_t l = 0; l < Lanes; ++l)
-            r[I.dst][l] = l0::select(r[I.src1][l] != 0, r[I.src2][l], r[I.src3][l]);
-    } else if constexpr (I.op == Op::Min) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = static_cast<uint64_t>(l0::min_bl(static_cast<int64_t>(r[I.src1][l]), static_cast<int64_t>(r[I.src2][l])));
-            else
-                r[I.dst][l] = l0::min_bl(r[I.src1][l], r[I.src2][l]);
-        }
-    } else if constexpr (I.op == Op::Max) {
-        for (std::size_t l = 0; l < Lanes; ++l) {
-            if constexpr (is_signed_type(I.type))
-                r[I.dst][l] = static_cast<uint64_t>(l0::max_bl(static_cast<int64_t>(r[I.src1][l]), static_cast<int64_t>(r[I.src2][l])));
-            else
-                r[I.dst][l] = l0::max_bl(r[I.src1][l], r[I.src2][l]);
-        }
-    } else if constexpr (I.op == Op::Abs) {
-        for (std::size_t l = 0; l < Lanes; ++l)
-            r[I.dst][l] = static_cast<uint64_t>(l0::abs_bl(static_cast<int64_t>(r[I.src1][l])));
-    }
+#if L0_HAS_HANDLES
+template <CompiledIR IR, std::size_t NRegs, typename ArgsTuple, std::size_t... PCs>
+[[gnu::always_inline]] constexpr void run_straight_line_handles_seq(
+    std::array<uint64_t, NRegs>& regs, ArgsTuple& handles, std::index_sequence<PCs...>) noexcept {
+    (exec_inst_with_handles<IR.insts[PCs]>(regs, handles, [&]() { exec_inst<IR.insts[PCs]>(regs); }), ...);
 }
-
-template <CompiledIR IR, std::size_t NRegs, std::size_t Lanes, std::size_t... PCs>
-[[gnu::always_inline]] inline void run_straight_line_vec_seq(
-    VecRegFile<NRegs, Lanes>& regs, std::index_sequence<PCs...>) noexcept {
-    (exec_inst_vec<IR.insts[PCs]>(regs), ...);
-}
+#endif
 
 } // namespace detail
 
@@ -1460,13 +1097,9 @@ struct Program {
 
     template <std::size_t Idx, typename T>
     [[gnu::always_inline]] static constexpr uint64_t pack_arg(const T& v) noexcept {
-        if constexpr (is_handle_type(IR.param_types[Idx])) {
-            return 0ULL; // Module handle accessed via std::get<Idx>(handles)
-        } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, double>) {
-            return std::bit_cast<uint64_t>(v);
-        } else {
-            return static_cast<uint64_t>(v);
-        }
+        if constexpr (is_handle_type(IR.param_types[Idx])) return 0ULL;
+        else if constexpr (std::is_same_v<std::remove_cvref_t<T>, double>) return std::bit_cast<uint64_t>(v);
+        else return static_cast<uint64_t>(v);
     }
 
     template <typename... Args>
@@ -1480,17 +1113,30 @@ struct Program {
             ((regs[Is] = pack_arg<Is>(std::get<Is>(handles))), ...);
         }(std::make_index_sequence<sizeof...(Args)>{});
 
+#if L0_HAS_HANDLES
         detail::run_straight_line_handles_seq<IR>(regs, handles, std::make_index_sequence<IR.inst_count>{});
-        if constexpr (IR.ret_type == ValueType::F64) {
+#else
+        detail::run_straight_line_seq<IR>(regs, std::make_index_sequence<IR.inst_count>{});
+#endif
+        if constexpr (IR.ret_count == 3) {
+            return std::tuple<double, double, double>{
+                std::bit_cast<double>(regs[IR.ret_reg]),
+                std::bit_cast<double>(regs[IR.ret_reg2]),
+                std::bit_cast<double>(regs[IR.ret_reg3])
+            };
+        } else if constexpr (IR.ret_count == 2) {
+            return std::pair<double, double>{
+                std::bit_cast<double>(regs[IR.ret_reg]),
+                std::bit_cast<double>(regs[IR.ret_reg2])
+            };
+        } else if constexpr (IR.ret_type == ValueType::F64) {
             return std::bit_cast<double>(regs[IR.ret_reg]);
         } else {
             return regs[IR.ret_reg];
         }
     }
 
-    /// Automatic hardware-aware SIMD batch execution (invisible at the L0 source level).
-    /// Widens the straight-line IR across `hw::LANES_U64` lanes (4 on AVX2, 8 on AVX-512, 2 on NEON)
-    /// and automatically handles any non-multiple tail elements.
+#if L0_HAS_SIMD_U64
     template <typename... Spans>
     requires (sizeof...(Spans) == IR.param_count)
     [[gnu::always_inline]] void run_batch(std::span<uint64_t> out, Spans... ins) const noexcept {
@@ -1503,45 +1149,36 @@ struct Program {
             detail::VecRegFile<kRegs, kLanes> vregs{};
             std::size_t p = 0;
             (([&](std::span<const uint64_t> in_span) {
-                for (std::size_t l = 0; l < kLanes; ++l) {
-                    vregs.r[p][l] = in_span[i + l];
-                }
+                for (std::size_t l = 0; l < kLanes; ++l) vregs.r[p][l] = in_span[i + l];
                 ++p;
             })(ins), ...);
-
             detail::run_straight_line_vec_seq<IR>(vregs, std::make_index_sequence<IR.inst_count>{});
-
-            for (std::size_t l = 0; l < kLanes; ++l) {
-                out[i + l] = vregs.r[IR.ret_reg][l];
-            }
+            for (std::size_t l = 0; l < kLanes; ++l) out[i + l] = vregs.r[IR.ret_reg][l];
         }
-
-        // Scalar tail
-        for (; i < n; ++i) {
-            out[i] = (*this)(ins[i]...);
-        }
+        for (; i < n; ++i) out[i] = (*this)(ins[i]...);
     }
+#endif
 };
 
-/// Compile an L0 source string at consteval time into a zero-overhead straight-line Program.
 template <FixedString Source>
 consteval auto compile() {
     constexpr CompiledIR compiled = detail::compile_ir(Source.view());
     return Program<compiled>{};
 }
 
-/// Compile-time static audit for `static_assert(l0::audit(k).branches == 0)`.
 template <CompiledIR IR>
 consteval AuditReport audit(const Program<IR>&) noexcept {
     AuditReport r{};
     r.instrs = static_cast<uint16_t>(IR.inst_count);
     r.regs = static_cast<uint16_t>(IR.reg_count);
-    r.branches = 0; // L0 lowers all control flow to branchless selects & compile-time unrolling
-    r.idivs = 0;    // L0 lowers all division/modulo to magic multiply-shift or shifts
+    r.branches = 0;
+    r.idivs = 0;
     r.magic_divs = static_cast<uint16_t>(IR.magic_divs_emitted);
     r.selects = static_cast<uint16_t>(IR.selects_emitted);
     r.const_folds = static_cast<uint16_t>(IR.const_folds);
     r.unrolled_iters = static_cast<uint16_t>(IR.unrolled_iters);
+    r.split_pc = IR.split_pc;
+    r.live_split_regs = IR.live_split_count;
     return r;
 }
 

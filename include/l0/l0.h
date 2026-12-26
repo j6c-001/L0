@@ -13,6 +13,7 @@
 #include <l0/ring.h>
 
 // Optional domain & systems modules
+#include <l0/batch.h>
 #include <l0/bits.h>
 #include <l0/bytes.h>
 #include <l0/cal.h>

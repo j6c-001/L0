@@ -1,11 +1,19 @@
 #pragma once
 
 #include <l0/fixed_string.h>
+
+#if __has_include(<l0/magic_div.h>)
 #include <l0/magic_div.h>
+#define L0_HAS_MAGIC_DIV 1
+#else
+#define L0_HAS_MAGIC_DIV 0
+namespace l0 { struct MagicDiv64 {}; }
+#endif
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace l0 {
 
@@ -21,31 +29,15 @@ enum class ValueType : uint8_t {
     SpscTx,
     SeqLockRx,
     SeqLockTx,
-    Map
+    Map,
+    InRec,
+    OutRec
 };
-
-[[nodiscard]] constexpr const char* type_name(ValueType t) noexcept {
-    switch (t) {
-        case ValueType::U64:       return "u64";
-        case ValueType::I64:       return "i64";
-        case ValueType::U32:       return "u32";
-        case ValueType::I32:       return "i32";
-        case ValueType::Bool:      return "bool";
-        case ValueType::F64:       return "f64";
-        case ValueType::BitField:  return "bitfield";
-        case ValueType::SpscRx:    return "spsc_rx";
-        case ValueType::SpscTx:    return "spsc_tx";
-        case ValueType::SeqLockRx: return "seqlock_rx";
-        case ValueType::SeqLockTx: return "seqlock_tx";
-        case ValueType::Map:       return "map";
-    }
-    return "?";
-}
 
 [[nodiscard]] constexpr bool is_handle_type(ValueType t) noexcept {
     return t == ValueType::SpscRx || t == ValueType::SpscTx ||
            t == ValueType::SeqLockRx || t == ValueType::SeqLockTx ||
-           t == ValueType::Map;
+           t == ValueType::Map || t == ValueType::InRec || t == ValueType::OutRec;
 }
 
 [[nodiscard]] constexpr bool is_signed_type(ValueType t) noexcept {
@@ -91,6 +83,9 @@ enum class Op : uint8_t {
     FastSqrt,
     FastSin,
     FastCos,
+    FastNormCdf,
+    FastExpm1,
+    FastRcp,
     ToF64,
     ToU64,
     BitExtract,
@@ -105,59 +100,6 @@ enum class Op : uint8_t {
     MapFind,
     Ret
 };
-
-[[nodiscard]] constexpr const char* op_name(Op op) noexcept {
-    switch (op) {
-        case Op::Nop:          return "NOP";
-        case Op::LoadImm:      return "IMM";
-        case Op::Mov:          return "MOV";
-        case Op::Add:          return "ADD";
-        case Op::Sub:          return "SUB";
-        case Op::Mul:          return "MUL";
-        case Op::MagicDivU64:  return "MAGIC_DIV";
-        case Op::MagicModU64:  return "MAGIC_MOD";
-        case Op::ShrImm:       return "SHR_IMM";
-        case Op::AndImm:       return "AND_IMM";
-        case Op::BitAnd:       return "AND";
-        case Op::BitOr:        return "OR";
-        case Op::BitXor:       return "XOR";
-        case Op::Shl:          return "SHL";
-        case Op::Shr:          return "SHR";
-        case Op::Neg:          return "NEG";
-        case Op::BitNot:       return "NOT";
-        case Op::LogNot:       return "LNOT";
-        case Op::Eq:           return "EQ";
-        case Op::Ne:           return "NE";
-        case Op::Lt:           return "LT";
-        case Op::Le:           return "LE";
-        case Op::Gt:           return "GT";
-        case Op::Ge:           return "GE";
-        case Op::Select:       return "SELECT";
-        case Op::Min:          return "MIN";
-        case Op::Max:          return "MAX";
-        case Op::Abs:          return "ABS";
-        case Op::FDiv:         return "FDIV";
-        case Op::FastExp:      return "FAST_EXP";
-        case Op::FastLog:      return "FAST_LOG";
-        case Op::FastSqrt:     return "FAST_SQRT";
-        case Op::FastSin:      return "FAST_SIN";
-        case Op::FastCos:      return "FAST_COS";
-        case Op::ToF64:        return "TO_F64";
-        case Op::ToU64:        return "TO_U64";
-        case Op::BitExtract:   return "BEXTR";
-        case Op::BitInsert:    return "BINS";
-        case Op::SpscTryPop:   return "SPSC_POP";
-        case Op::SpscStage:    return "SPSC_STAGE";
-        case Op::SpscStageIf:  return "SPSC_STG_IF";
-        case Op::SpscCommitRx: return "SPSC_CMT_RX";
-        case Op::SpscCommitTx: return "SPSC_CMT_TX";
-        case Op::SeqRead:      return "SEQ_READ";
-        case Op::SeqWrite:     return "SEQ_WRITE";
-        case Op::MapFind:      return "MAP_FIND";
-        case Op::Ret:          return "RET";
-    }
-    return "?";
-}
 
 /// Structural IR instruction usable inside C++23 NTTP CompiledIR.
 struct Inst {
@@ -183,13 +125,21 @@ struct AuditReport {
     uint16_t selects = 0;
     uint16_t const_folds = 0;
     uint16_t unrolled_iters = 0;
+    uint16_t split_pc = 0;
+    uint16_t live_split_regs = 0;
 };
 
-inline constexpr std::size_t kMaxParams = 8;
-inline constexpr std::size_t kMaxRegs   = 1024;
-inline constexpr std::size_t kMaxInsts  = 1024;
+inline constexpr std::size_t kMaxParams    = 12;
+inline constexpr std::size_t kMaxRegs      = 1024;
+inline constexpr std::size_t kMaxInsts     = 1024;
 inline constexpr std::size_t kMaxBitfields = 4;
 inline constexpr std::size_t kMaxBfFields  = 8;
+inline constexpr std::size_t kMaxRecFields = 12;
+
+struct RecFieldRef {
+    FixedName<24> name{};
+    uint16_t reg = 0;
+};
 
 struct BitFieldField {
     FixedName<24> name{};
@@ -216,6 +166,42 @@ struct CompiledIR {
     std::size_t inst_count = 0;
     std::array<Inst, kMaxInsts> insts{};
     uint16_t ret_reg = 0;
+    uint16_t ret_reg2 = 0;
+    uint16_t ret_reg3 = 0;
+    uint8_t ret_count = 1;
+    uint16_t guard_reg = 0;
+    bool has_guard = false;
+    uint16_t batch_guard_reg = 0;
+    bool has_batch_guard = false;
+    uint16_t batch_guard_end_pc = 0;
+
+    // Auto-detected 2-stage f64 -> f32 pipeline metadata (computed at consteval via min-cut liveness)
+    uint16_t split_pc = 0;
+    uint8_t  live_split_count = 0;
+    std::array<uint16_t, 24> live_split_regs{};
+    std::array<bool, 24>     live_split_is_mask{};
+
+    // Compile-time named record field bindings (for in_rec / out_rec kernels)
+    std::size_t in_field_count = 0;
+    std::array<RecFieldRef, kMaxRecFields> in_fields{};
+    std::size_t out_field_count = 0;
+    std::array<RecFieldRef, 4> out_fields{};
+    std::size_t uniform_param_count = 0;
+    std::array<uint16_t, kMaxParams> uniform_param_regs{};
+
+    [[nodiscard]] constexpr int find_in_field(std::string_view name) const noexcept {
+        for (std::size_t i = 0; i < in_field_count; ++i) {
+            if (in_fields[i].name == name) return static_cast<int>(in_fields[i].reg);
+        }
+        return -1;
+    }
+
+    [[nodiscard]] constexpr int find_out_field(std::string_view name) const noexcept {
+        for (std::size_t i = 0; i < out_field_count; ++i) {
+            if (out_fields[i].name == name) return static_cast<int>(out_fields[i].reg);
+        }
+        return -1;
+    }
 
     // Compile-time stats for built-in inspection
     std::size_t magic_divs_emitted = 0;
