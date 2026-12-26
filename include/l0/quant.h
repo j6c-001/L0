@@ -201,29 +201,26 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     return _mm256_mul_ps(r, _mm256_fnmadd_ps(x, r, _mm256_set1_ps(2.0f)));
 }
 
-[[gnu::always_inline]] inline __m256 fast_exp_v(__m256 x) noexcept {
-    x = _mm256_max_ps(_mm256_set1_ps(-87.3f), _mm256_min_ps(_mm256_set1_ps(88.3f), x));
-    const __m256 kf = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f)),
-                                      _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256 r  = _mm256_fmadd_ps(kf, _mm256_set1_ps(2.12194440e-4f),
-                                      _mm256_fnmadd_ps(kf, _mm256_set1_ps(0.693359375f), x));
-    // Degree-6 Estrin FMA polynomial (< 1.2e-7 rel err on [-ln2/2, ln2/2])
-    const __m256 r2  = _mm256_mul_ps(r, r);
-    const __m256 r4  = _mm256_mul_ps(r2, r2);
-    const __m256 p01 = _mm256_add_ps(_mm256_set1_ps(1.0f), r);
-    const __m256 p23 = _mm256_fmadd_ps(_mm256_set1_ps(1.6666665459e-1f), r, _mm256_set1_ps(5.0000001201e-1f));
-    const __m256 p45 = _mm256_fmadd_ps(_mm256_set1_ps(8.3334519073e-3f), r, _mm256_set1_ps(4.1665795894e-2f));
-    const __m256 p03 = _mm256_fmadd_ps(p23, r2, p01);
-    const __m256 p46 = _mm256_fmadd_ps(_mm256_set1_ps(1.3981999507e-3f), r2, p45);
-    const __m256 p   = _mm256_fmadd_ps(p46, r4, p03);
-
+[[gnu::always_inline]] inline __m256 fast_exp2_v(__m256 y) noexcept {
+    const __m256 kf = _mm256_round_ps(y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    const __m256 f  = _mm256_sub_ps(y, kf);
+    // Degree-4 Chebyshev minimax for 2^f on [-0.5, 0.5] (< 3.8e-6 rel err)
+    const __m256 f2  = _mm256_mul_ps(f, f);
+    const __m256 p01 = _mm256_fmadd_ps(_mm256_set1_ps(6.93121138e-1f), f, _mm256_set1_ps(1.00000008e+0f));
+    const __m256 p23 = _mm256_fmadd_ps(_mm256_set1_ps(5.59207820e-2f), f, _mm256_set1_ps(2.40221092e-1f));
+    const __m256 p   = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(9.67589200e-3f), f2, p23), f2, p01);
     const __m256i ki = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(kf), _mm256_set1_epi32(127)), 23);
     return _mm256_mul_ps(p, _mm256_castsi256_ps(ki));
 }
 
+[[gnu::always_inline]] inline __m256 fast_exp_v(__m256 x) noexcept {
+    const __m256 y = _mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f));
+    return fast_exp2_v(_mm256_max_ps(_mm256_set1_ps(-126.0f), _mm256_min_ps(_mm256_set1_ps(127.0f), y)));
+}
+
 [[gnu::always_inline]] inline __m256 fast_log_v(__m256 x) noexcept {
     x = _mm256_max_ps(x, _mm256_set1_ps(1e-37f));
-    const __m256i xi  = _mm256_castps_si256(x);
+    const __m256i xi    = _mm256_castps_si256(x);
     const __m256i exp_i = _mm256_sub_epi32(_mm256_srli_epi32(xi, 23), _mm256_set1_epi32(127));
     __m256 e = _mm256_cvtepi32_ps(exp_i);
     __m256 m = _mm256_castsi256_ps(_mm256_or_si256(_mm256_and_si256(xi, _mm256_set1_epi32(0x007FFFFF)),
@@ -232,53 +229,34 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     m = _mm256_blendv_ps(m, _mm256_mul_ps(m, _mm256_set1_ps(0.5f)), big);
     e = _mm256_add_ps(e, _mm256_and_ps(big, _mm256_set1_ps(1.0f)));
 
-    const __m256 f  = _mm256_sub_ps(m, _mm256_set1_ps(1.0f));
-    const __m256 f2 = _mm256_mul_ps(f, f);
-    const __m256 f4 = _mm256_mul_ps(f2, f2);
-    const __m256 q01 = _mm256_fmadd_ps(_mm256_set1_ps(-2.4999993993e-1f), f, _mm256_set1_ps(3.3333331174e-1f));
-    const __m256 q23 = _mm256_fmadd_ps(_mm256_set1_ps(-1.6668057665e-1f), f, _mm256_set1_ps(2.0000714765e-1f));
-    const __m256 q45 = _mm256_fmadd_ps(_mm256_set1_ps(-1.2420140846e-1f), f, _mm256_set1_ps(1.4249322787e-1f));
-    const __m256 q67 = _mm256_fmadd_ps(_mm256_set1_ps(-1.1514610310e-1f), f, _mm256_set1_ps(1.1676998740e-1f));
-    const __m256 q03 = _mm256_fmadd_ps(q23, f2, q01);
-    const __m256 q47 = _mm256_fmadd_ps(q67, f2, q45);
-    const __m256 q07 = _mm256_fmadd_ps(q47, f4, q03);
-    const __m256 p   = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(7.0376836292e-2f), _mm256_mul_ps(f4, f4), q07),
-                                       _mm256_mul_ps(f2, f), _mm256_fnmadd_ps(_mm256_set1_ps(0.5f), f2, f));
-    return _mm256_fmadd_ps(e, _mm256_set1_ps(0.69314718056f), p);
+    // Degree-5 Chebyshev minimax in u = (m-1)/(m+1) (< 7e-8 abs err, only 3 poly constants)
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 u   = _mm256_mul_ps(_mm256_sub_ps(m, one), fast_rcp_v(_mm256_add_ps(m, one)));
+    const __m256 u2  = _mm256_mul_ps(u, u);
+    const __m256 p   = _mm256_fmadd_ps(
+        _mm256_fmadd_ps(_mm256_set1_ps(0.412615965f), u2, _mm256_set1_ps(0.666527399f)),
+        u2, _mm256_set1_ps(2.000000228f));
+    return _mm256_fmadd_ps(e, _mm256_set1_ps(0.69314718056f), _mm256_mul_ps(u, p));
 }
 
 [[gnu::always_inline]] inline __m256 fast_exp_neg_v(__m256 x) noexcept {
-    x = _mm256_max_ps(_mm256_set1_ps(-87.3f), x);
-    const __m256 kf = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f)),
-                                      _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256 r  = _mm256_fmadd_ps(kf, _mm256_set1_ps(2.12194440e-4f),
-                                      _mm256_fnmadd_ps(kf, _mm256_set1_ps(0.693359375f), x));
-    const __m256 r2  = _mm256_mul_ps(r, r);
-    const __m256 r4  = _mm256_mul_ps(r2, r2);
-    const __m256 p01 = _mm256_add_ps(_mm256_set1_ps(1.0f), r);
-    const __m256 p23 = _mm256_fmadd_ps(_mm256_set1_ps(1.6666665459e-1f), r, _mm256_set1_ps(5.0000001201e-1f));
-    const __m256 p45 = _mm256_fmadd_ps(_mm256_set1_ps(8.3334519073e-3f), r, _mm256_set1_ps(4.1665795894e-2f));
-    const __m256 p03 = _mm256_fmadd_ps(p23, r2, p01);
-    const __m256 p46 = _mm256_fmadd_ps(_mm256_set1_ps(1.3981999507e-3f), r2, p45);
-    const __m256 p   = _mm256_fmadd_ps(p46, r4, p03);
-
-    const __m256i ki = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(kf), _mm256_set1_epi32(127)), 23);
-    return _mm256_mul_ps(p, _mm256_castsi256_ps(ki));
+    const __m256 y = _mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f));
+    return fast_exp2_v(_mm256_max_ps(_mm256_set1_ps(-126.0f), y));
 }
 
 [[gnu::always_inline]] inline __m256 fast_norm_cdf_v(__m256 x) noexcept {
-    const __m256 sign_mask = _mm256_set1_ps(-0.0f);
-    const __m256 ax   = _mm256_andnot_ps(sign_mask, x);
-    const __m256 t    = fast_rcp_v(_mm256_fmadd_ps(_mm256_set1_ps(0.2316419f), ax, _mm256_set1_ps(1.0f)));
-    const __m256 t2   = _mm256_mul_ps(t, t);
-    const __m256 t4   = _mm256_mul_ps(t2, t2);
-    const __m256 p12  = _mm256_fmadd_ps(t, _mm256_set1_ps(-0.356563782f), _mm256_set1_ps(0.319381530f));
-    const __m256 p34  = _mm256_fmadd_ps(t, _mm256_set1_ps(-1.821255978f), _mm256_set1_ps(1.781477937f));
-    const __m256 poly = _mm256_fmadd_ps(_mm256_set1_ps(1.330274429f), t4, _mm256_fmadd_ps(p34, t2, p12));
-    const __m256 ex   = fast_exp_neg_v(_mm256_mul_ps(_mm256_set1_ps(-0.5f), _mm256_mul_ps(x, x)));
-    const __m256 tail = _mm256_mul_ps(_mm256_mul_ps(_mm256_set1_ps(0.3989422804f), ex), _mm256_mul_ps(t, poly));
-    const __m256 pos  = _mm256_sub_ps(_mm256_set1_ps(1.0f), tail);
-    return _mm256_blendv_ps(pos, tail, x);
+    // Odd Chebyshev-minimax (3,4) rational for Phi(x) = 0.5 + x*P(x^2)/Q(x^2) on [-5.5, 5.5]
+    // Max abs error < 1.8e-6 everywhere; zero exp/round/int-domain crossings; all Q coeffs > 0.
+    const __m256 xc  = _mm256_max_ps(_mm256_set1_ps(-5.5f), _mm256_min_ps(_mm256_set1_ps(5.5f), x));
+    const __m256 x2  = _mm256_mul_ps(xc, xc);
+    const __m256 x4  = _mm256_mul_ps(x2, x2);
+    const __m256 p01 = _mm256_fmadd_ps(_mm256_set1_ps(3.014651950e-02f), x2, _mm256_set1_ps(3.989515676e-01f));
+    const __m256 p23 = _mm256_fmadd_ps(_mm256_set1_ps(6.409498663e-05f), x2, _mm256_set1_ps(4.347991812e-03f));
+    const __m256 num = _mm256_mul_ps(xc, _mm256_fmadd_ps(p23, x4, p01));
+    const __m256 q01 = _mm256_fmadd_ps(_mm256_set1_ps(2.423387404e-01f), x2, _mm256_set1_ps(1.0f));
+    const __m256 q23 = _mm256_fmadd_ps(_mm256_set1_ps(1.517325955e-03f), x2, _mm256_set1_ps(2.615207265e-02f));
+    const __m256 den = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(4.107065837e-06f), x4, q23), x4, q01);
+    return _mm256_add_ps(_mm256_div_ps(num, den), _mm256_set1_ps(0.5f));
 }
 
 [[gnu::always_inline]] inline __m256 fast_expm1_v(__m256 x) noexcept {
@@ -301,17 +279,13 @@ struct alignas(hw::VEC_BYTES) SimdVec {
                                         _mm256_fnmadd_pd(kf, _mm256_set1_pd(0.69314718036912381649), x));
     const __m256d r2 = _mm256_mul_pd(r, r);
     const __m256d r4 = _mm256_mul_pd(r2, r2);
-    const __m256d r8 = _mm256_mul_pd(r4, r4);
     const __m256d p01 = _mm256_add_pd(_mm256_set1_pd(1.0), r);
     const __m256d p23 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 6.0), r, _mm256_set1_pd(0.5));
     const __m256d p45 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 120.0), r, _mm256_set1_pd(1.0 / 24.0));
     const __m256d p67 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 5040.0), r, _mm256_set1_pd(1.0 / 720.0));
-    const __m256d p89 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 362880.0), r, _mm256_set1_pd(1.0 / 40320.0));
     const __m256d p03 = _mm256_fmadd_pd(p23, r2, p01);
     const __m256d p47 = _mm256_fmadd_pd(p67, r2, p45);
-    const __m256d p8a = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 3628800.0), r2, p89);
-    const __m256d p07 = _mm256_fmadd_pd(p47, r4, p03);
-    const __m256d poly = _mm256_fmadd_pd(p8a, r8, p07);
+    const __m256d poly = _mm256_fmadd_pd(_mm256_fmadd_pd(_mm256_set1_pd(1.0 / 40320.0), r4, p47), r4, p03);
 
     const __m128i ki32 = _mm256_cvtpd_epi32(kf);
     const __m256i ki64 = _mm256_slli_epi64(_mm256_add_epi64(_mm256_cvtepi32_epi64(ki32), _mm256_set1_epi64x(1023)), 52);
@@ -350,10 +324,7 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     const __m256d x2  = _mm256_mul_pd(x, x);
     const __m256d p23 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 6.0), x, _mm256_set1_pd(0.5));
     const __m256d p45 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 120.0), x, _mm256_set1_pd(1.0 / 24.0));
-    const __m256d p67 = _mm256_fmadd_pd(_mm256_set1_pd(1.0 / 5040.0), x, _mm256_set1_pd(1.0 / 720.0));
-    const __m256d p47 = _mm256_fmadd_pd(p67, x2, p45);
-    const __m256d p27 = _mm256_fmadd_pd(p47, x2, p23);
-    return _mm256_fmadd_pd(p27, x2, x);
+    return _mm256_fmadd_pd(_mm256_fmadd_pd(p45, x2, p23), x2, x);
 }
 
 [[gnu::always_inline]] inline __m256d fast_norm_cdf_v(__m256d x) noexcept {

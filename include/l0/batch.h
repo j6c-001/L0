@@ -176,6 +176,15 @@ template <typename OutT>
     _mm_storeu_pd(reinterpret_cast<double*>(&out[idx[7]]), _mm256_extractf128_pd(hi1, 1));
 }
 
+/// Cold out-of-line per-lane fallback dispatcher (keeps hot SIMD loops lean and free of unrolled calls).
+template <typename FallbackFn>
+[[gnu::noinline, gnu::cold]] void dispatch_masked_fallback(
+    const int* __restrict blk, int rem, int bad_mask, FallbackFn& fallback_fn) noexcept {
+    for (int j = 0; j < rem; ++j) {
+        if (bad_mask & (1 << j)) fallback_fn(blk[j]);
+    }
+}
+
 /// Generic indexed SIMD batch driver:
 ///   1. Pads tail indices so every SIMD load is safe.
 ///   2. Steps `i = 0, kLanes, 2*kLanes, ... < n`, invoking `step_fn(i, idx + i) -> int bad_mask`.
@@ -188,10 +197,7 @@ template <typename VecT, typename StepFn, typename FallbackFn>
     for (int i = 0; i < n; i += kLanes) {
         const int bad_mask = step_fn(i, idx + i);
         if (__builtin_expect(bad_mask != 0, 0)) {
-            const int rem = std::min(kLanes, n - i);
-            for (int j = 0; j < rem; ++j) {
-                if (bad_mask & (1 << j)) fallback_fn(idx[i + j]);
-            }
+            dispatch_masked_fallback(idx + i, std::min(kLanes, n - i), bad_mask, fallback_fn);
         }
     }
 }
@@ -322,7 +328,7 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
             constexpr std::size_t kBody = IR.inst_count - kStart;
             run_indexed<SimdF32>(
                 idx, n,
-                [&](int, const int* blk) noexcept -> int {
+                [&] [[gnu::always_inline]] (int, const int* blk) noexcept -> int {
                     std::array<SimdF32, kRegs> vregs;
                     StructLayout<InT>::template gather<SimdF32, IR>(in_arr, blk, vregs);
                     std::size_t u = 0;
@@ -341,7 +347,7 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
             constexpr std::size_t kTail  = IR.inst_count - kSplit;
             run_indexed<SimdF32>(
                 idx, n,
-                [&](int, const int* blk) noexcept -> int {
+                [&] [[gnu::always_inline]] (int, const int* blk) noexcept -> int {
                     std::array<SimdF64, IR.live_split_count> lo_live;
                     {
                         std::array<SimdF64, kRegs> lo;
@@ -386,7 +392,7 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
         constexpr std::size_t kBody = IR.inst_count - kStart;
         run_indexed<VecT>(
             idx, n,
-            [&](int, const int* blk) noexcept -> int {
+            [&] [[gnu::always_inline]] (int, const int* blk) noexcept -> int {
                 std::array<VecT, kRegs> vregs;
                 StructLayout<InT>::template gather<VecT, IR>(in_arr, blk, vregs);
                 std::size_t u = 0;
@@ -435,6 +441,7 @@ template <typename ProgT, typename FallbackFn, typename... Uniforms>
 template <int NumBuckets, int ChunkSize = 256>
 struct BucketDispatcher {
     alignas(64) int idx_buf[NumBuckets][ChunkSize + 8];
+    alignas(64) int cnt[NumBuckets];
 
     template <typename VecT, typename InT, typename OutT, typename ClassifyFn, typename... Routes>
     requires (sizeof...(Routes) == static_cast<std::size_t>(NumBuckets))
@@ -444,7 +451,7 @@ struct BucketDispatcher {
         auto route_tuple = std::forward_as_tuple(routes...);
         for (int base = 0; base < count; base += ChunkSize) {
             const int end = std::min(base + ChunkSize, count);
-            int cnt[NumBuckets]{};
+            for (int b = 0; b < NumBuckets; ++b) cnt[b] = 0;
             for (int i = base; i < end; ++i) {
                 const uint64_t b = classify_fn(in_arr[i]);
                 if (__builtin_expect(b < static_cast<uint64_t>(NumBuckets), 1)) {
