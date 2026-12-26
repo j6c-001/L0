@@ -85,6 +85,10 @@ namespace l0 {
         case Op::SeqRead:      return "SEQ_READ";
         case Op::SeqWrite:     return "SEQ_WRITE";
         case Op::MapFind:      return "MAP_FIND";
+        case Op::JumpIfZero:   return "JZ";
+        case Op::Jump:         return "JMP";
+        case Op::GbmMoments:   return "GBM_MOM";
+        case Op::McGbm:        return "MC_GBM";
         case Op::Ret:          return "RET";
     }
     return "?";

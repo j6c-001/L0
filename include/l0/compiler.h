@@ -75,6 +75,7 @@ struct Compiler {
     std::size_t bf_count = 0;
     bool has_return = false;
     bool explicit_ret_type = false;
+    bool in_fallback = false;
 
     consteval explicit Compiler(std::string_view src) : lex{src, 0, 1, 1} {
         cur = lex.next();
@@ -239,29 +240,34 @@ struct Compiler {
         if (cur.kind != TokKind::Eof) {
             throw "l0::Compiler: unexpected trailing tokens after function";
         }
+        if (!ir.has_fallback) {
+            ir.hot_in_field_count = ir.in_field_count;
+            ir.fallback_pc = static_cast<uint16_t>(ir.inst_count);
+        }
         compute_auto_split();
         return ir;
     }
 
     /// Consteval min-cut liveness analyzer for automatic 2-stage SimdF64 -> SimdF32 pipelines.
     consteval void compute_auto_split() {
-        std::size_t last_expm1 = ir.inst_count;
-        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+        const std::size_t hot_end = ir.has_fallback ? ir.fallback_pc : ir.inst_count;
+        std::size_t last_expm1 = hot_end;
+        for (std::size_t pc = 0; pc < hot_end; ++pc) {
             if (ir.insts[pc].op == Op::FastExpm1) last_expm1 = pc;
         }
-        if (last_expm1 == ir.inst_count) return;
+        if (last_expm1 == hot_end) return;
 
-        std::size_t first_heavy = ir.inst_count;
-        for (std::size_t pc = last_expm1 + 1; pc < ir.inst_count; ++pc) {
+        std::size_t first_heavy = hot_end;
+        for (std::size_t pc = last_expm1 + 1; pc < hot_end; ++pc) {
             if (ir.insts[pc].op == Op::FastLog || ir.insts[pc].op == Op::FastNormCdf) {
                 first_heavy = pc;
                 break;
             }
         }
-        if (first_heavy == ir.inst_count) return;
+        if (first_heavy == hot_end) return;
 
         std::array<bool, kMaxRegs> is_mask{};
-        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+        for (std::size_t pc = 0; pc < hot_end; ++pc) {
             const Op op = ir.insts[pc].op;
             if (op == Op::Eq || op == Op::Ne || op == Op::Lt || op == Op::Le ||
                 op == Op::Gt || op == Op::Ge || op == Op::BitOr || op == Op::BitAnd || op == Op::LogNot) {
@@ -275,10 +281,10 @@ struct Compiler {
         for (std::size_t i = 0; i < ir.uniform_param_count; ++i) {
             def_pc[ir.uniform_param_regs[i]] = 0; is_def[ir.uniform_param_regs[i]] = true;
         }
-        for (std::size_t i = 0; i < ir.in_field_count; ++i) {
+        for (std::size_t i = 0; i < ir.hot_in_field_count; ++i) {
             def_pc[ir.in_fields[i].reg] = 0; is_def[ir.in_fields[i].reg] = true;
         }
-        for (std::size_t pc = 0; pc < ir.inst_count; ++pc) {
+        for (std::size_t pc = 0; pc < hot_end; ++pc) {
             const Inst& ins = ir.insts[pc];
             auto mark_use = [&](uint16_t r) {
                 if (is_def[r] && pc + 1 > last_use[r]) last_use[r] = pc + 1;
@@ -306,9 +312,9 @@ struct Compiler {
             }
         }
         for (std::size_t i = 0; i < ir.out_field_count; ++i) {
-            last_use[ir.out_fields[i].reg] = ir.inst_count + 1;
+            last_use[ir.out_fields[i].reg] = hot_end + 1;
         }
-        if (ir.has_guard) last_use[ir.guard_reg] = ir.inst_count + 1;
+        if (ir.has_guard) last_use[ir.guard_reg] = hot_end + 1;
 
         std::size_t best_pc = first_heavy;
         std::size_t best_live = kMaxRegs;
@@ -352,12 +358,58 @@ struct Compiler {
             const auto vname = FixedName<32>(cur.text);
             advance();
 
-#if L0_HAS_HANDLES
             if (!is_mut && cur.kind == TokKind::Comma) {
+                if (in_fallback) {
+                    std::array<FixedName<32>, 3> names{};
+                    names[0] = vname;
+                    std::size_t nnames = 1;
+                    while (cur.kind == TokKind::Comma) {
+                        advance();
+                        if (nnames >= 3 || cur.kind != TokKind::Ident) throw "l0::Compiler: invalid multi-let in fallback";
+                        names[nnames++] = FixedName<32>(cur.text);
+                        advance();
+                    }
+                    expect(TokKind::Assign, "l0::Compiler: expected '=' in fallback multi-let");
+                    if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected builtin name in fallback multi-let";
+                    const auto callee = cur.text;
+                    advance();
+                    expect(TokKind::LParen, "l0::Compiler: expected '(' after fallback builtin");
+                    std::array<ExprVal, 10> args{};
+                    std::size_t nargs = 0;
+                    while (cur.kind != TokKind::RParen) {
+                        if (nargs >= 10) throw "l0::Compiler: too many args to fallback builtin";
+                        args[nargs++] = parse_expr();
+                        if (cur.kind == TokKind::Comma) advance();
+                        else break;
+                    }
+                    expect(TokKind::RParen, "l0::Compiler: expected ')' after fallback builtin args");
+                    expect(TokKind::Semi, "l0::Compiler: expected ';' after fallback multi-let");
+                    const uint16_t arg_base = static_cast<uint16_t>(ir.reg_count);
+                    for (std::size_t a = 0; a < nargs; ++a) {
+                        const uint16_t ar = alloc_reg();
+                        emit(Inst{Op::Mov, ValueType::F64, ar, args[a].reg, 0, 0, 0, {}});
+                    }
+                    const uint16_t out_base = static_cast<uint16_t>(ir.reg_count);
+                    for (std::size_t o = 0; o < nnames; ++o) {
+                        const uint16_t out_r = alloc_reg();
+                        push_var(VarEntry{names[o], out_r, ValueType::F64, false, false, 0, -1, -1, false});
+                    }
+                    if (callee == "gbm_moments" && nargs == 5 && nnames == 3) {
+                        emit(Inst{Op::GbmMoments, ValueType::F64, out_base, arg_base, 0, 0, 0, {}});
+                    } else if (callee == "mc_gbm" && nargs == 10 && nnames == 2) {
+                        emit(Inst{Op::McGbm, ValueType::F64, out_base, arg_base, 0, 0, 0, {}});
+                    } else {
+                        throw "l0::Compiler: unknown fallback builtin or arity mismatch";
+                    }
+                    return;
+                }
+#if L0_HAS_HANDLES
                 parse_multi_let_handle_ext(*this, vname);
                 return;
-            }
+#else
+                throw "l0::Compiler: multi-let only supported for handles or inside fallback";
 #endif
+            }
             bool has_annot = false;
             ValueType annot_type = ValueType::U64;
             int8_t annot_bf = -1;
@@ -431,8 +483,40 @@ struct Compiler {
             return;
         }
 
+        if (cur.kind == TokKind::If && in_fallback) {
+            advance();
+            const ExprVal cond = parse_expr();
+            const std::size_t jz_pc = ir.inst_count;
+            emit(Inst{Op::JumpIfZero, ValueType::Bool, 0, cond.reg, 0, 0, 0, {}});
+            expect(TokKind::LBrace, "l0::Compiler: expected '{' after fallback if condition");
+            parse_block();
+            expect(TokKind::RBrace, "l0::Compiler: expected '}' after fallback if block");
+            if (cur.kind == TokKind::Else) {
+                const std::size_t jmp_pc = ir.inst_count;
+                emit(Inst{Op::Jump, ValueType::Bool, 0, 0, 0, 0, 0, {}});
+                ir.insts[jz_pc].imm = static_cast<uint64_t>(ir.inst_count);
+                advance();
+                if (cur.kind == TokKind::If) {
+                    parse_stmt();
+                } else {
+                    expect(TokKind::LBrace, "l0::Compiler: expected '{' after fallback else");
+                    parse_block();
+                    expect(TokKind::RBrace, "l0::Compiler: expected '}' after fallback else block");
+                }
+                ir.insts[jmp_pc].imm = static_cast<uint64_t>(ir.inst_count);
+            } else {
+                ir.insts[jz_pc].imm = static_cast<uint64_t>(ir.inst_count);
+            }
+            return;
+        }
+
         if (cur.kind == TokKind::Return) {
             advance();
+            if (in_fallback && cur.kind == TokKind::Semi) {
+                advance();
+                emit(Inst{Op::Ret, ValueType::U64, 0, 0, 0, 0, 0, {}});
+                return;
+            }
             const ExprVal rv = parse_expr();
             ir.ret_reg = rv.reg;
             ir.ret_count = 1;
@@ -455,6 +539,24 @@ struct Compiler {
         }
 
         if (cur.kind == TokKind::Ident) {
+            if (cur.text == "fallback") {
+                if (in_fallback || ir.has_fallback) {
+                    throw "l0::Compiler: duplicate or nested fallback block";
+                }
+                advance();
+                ir.has_fallback = true;
+                ir.fallback_pc = static_cast<uint16_t>(ir.inst_count);
+                ir.hot_in_field_count = ir.in_field_count;
+                const std::size_t saved_vars = var_count;
+                var_count = ir.param_count;
+                in_fallback = true;
+                expect(TokKind::LBrace, "l0::Compiler: expected '{' after 'fallback'");
+                parse_block();
+                expect(TokKind::RBrace, "l0::Compiler: expected '}' after fallback block");
+                in_fallback = false;
+                var_count = saved_vars;
+                return;
+            }
             if (cur.text == "batch_guard") {
                 advance();
                 expect(TokKind::LParen, "l0::Compiler: expected '(' after 'batch_guard'");
@@ -511,13 +613,27 @@ struct Compiler {
                     expect(TokKind::Assign, "l0::Compiler: expected '=' after out_rec field");
                     const ExprVal rhs = parse_expr();
                     expect(TokKind::Semi, "l0::Compiler: expected ';' after out_rec field write");
-                    bool updated = false;
-                    for (std::size_t fi = 0; fi < ir.out_field_count; ++fi) {
-                        if (ir.out_fields[fi].name == member) { ir.out_fields[fi].reg = rhs.reg; updated = true; break; }
-                    }
-                    if (!updated) {
-                        if (ir.out_field_count >= ir.out_fields.size()) throw "l0::Compiler: too many out_rec fields written";
-                        ir.out_fields[ir.out_field_count++] = RecFieldRef{FixedName<24>(member), rhs.reg};
+                    if (in_fallback) {
+                        uint16_t slot = 0;
+                        bool found = false;
+                        for (std::size_t fi = 0; fi < ir.fb_out_field_count; ++fi) {
+                            if (ir.fb_out_fields[fi].name == member) { slot = ir.fb_out_fields[fi].reg; found = true; break; }
+                        }
+                        if (!found) {
+                            if (ir.fb_out_field_count >= ir.fb_out_fields.size()) throw "l0::Compiler: too many fallback out_rec fields";
+                            slot = alloc_reg();
+                            ir.fb_out_fields[ir.fb_out_field_count++] = RecFieldRef{FixedName<24>(member), slot};
+                        }
+                        emit(Inst{Op::Mov, ValueType::F64, slot, rhs.reg, 0, 0, 0, {}});
+                    } else {
+                        bool updated = false;
+                        for (std::size_t fi = 0; fi < ir.out_field_count; ++fi) {
+                            if (ir.out_fields[fi].name == member) { ir.out_fields[fi].reg = rhs.reg; updated = true; break; }
+                        }
+                        if (!updated) {
+                            if (ir.out_field_count >= ir.out_fields.size()) throw "l0::Compiler: too many out_rec fields written";
+                            ir.out_fields[ir.out_field_count++] = RecFieldRef{FixedName<24>(member), rhs.reg};
+                        }
                     }
                     return;
                 }
@@ -1078,6 +1194,82 @@ template <CompiledIR IR, std::size_t NRegs, std::size_t... PCs>
 [[gnu::always_inline]] constexpr void run_straight_line_seq(
     std::array<uint64_t, NRegs>& regs, std::index_sequence<PCs...>) noexcept {
     (exec_inst<IR.insts[PCs]>(regs), ...);
+}
+
+template <CompiledIR IR, std::size_t NRegs>
+[[gnu::noinline, gnu::cold]] inline void run_fallback_ir(std::array<uint64_t, NRegs>& r) noexcept {
+    auto f64 = [&](uint16_t idx) noexcept { return std::bit_cast<double>(r[idx]); };
+    auto setf = [&](uint16_t idx, double v) noexcept { r[idx] = std::bit_cast<uint64_t>(v); };
+    for (std::size_t pc = IR.fallback_pc; pc < IR.inst_count; ) {
+        const Inst& ins = IR.insts[pc++];
+        switch (ins.op) {
+            case Op::Nop: break;
+            case Op::Ret: return;
+            case Op::LoadImm: r[ins.dst] = ins.imm; break;
+            case Op::Mov:     r[ins.dst] = r[ins.src1]; break;
+            case Op::Add:
+                if (is_float_type(ins.type)) setf(ins.dst, f64(ins.src1) + f64(ins.src2));
+                else r[ins.dst] = r[ins.src1] + r[ins.src2];
+                break;
+            case Op::Sub:
+                if (is_float_type(ins.type)) setf(ins.dst, f64(ins.src1) - f64(ins.src2));
+                else r[ins.dst] = r[ins.src1] - r[ins.src2];
+                break;
+            case Op::Mul:
+                if (is_float_type(ins.type)) setf(ins.dst, f64(ins.src1) * f64(ins.src2));
+                else r[ins.dst] = r[ins.src1] * r[ins.src2];
+                break;
+            case Op::FDiv:   setf(ins.dst, f64(ins.src1) / f64(ins.src2)); break;
+            case Op::Neg:
+                if (is_float_type(ins.type)) setf(ins.dst, -f64(ins.src1));
+                else r[ins.dst] = static_cast<uint64_t>(-static_cast<int64_t>(r[ins.src1]));
+                break;
+            case Op::BitAnd: r[ins.dst] = r[ins.src1] & r[ins.src2]; break;
+            case Op::BitOr:  r[ins.dst] = r[ins.src1] | r[ins.src2]; break;
+            case Op::LogNot: r[ins.dst] = (r[ins.src1] == 0) ? 1ULL : 0ULL; break;
+            case Op::Eq:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) == f64(ins.src2)) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] == r[ins.src2]) ? 1ULL : 0ULL;
+                break;
+            case Op::Ne:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) != f64(ins.src2)) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] != r[ins.src2]) ? 1ULL : 0ULL;
+                break;
+            case Op::Lt:     r[ins.dst] = (f64(ins.src1) <  f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Le:     r[ins.dst] = (f64(ins.src1) <= f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Gt:     r[ins.dst] = (f64(ins.src1) >  f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Ge:     r[ins.dst] = (f64(ins.src1) >= f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Select: r[ins.dst] = (r[ins.src1] != 0) ? r[ins.src2] : r[ins.src3]; break;
+            case Op::Min:    setf(ins.dst, f64(ins.src1) < f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
+            case Op::Max:    setf(ins.dst, f64(ins.src1) > f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
+            case Op::Abs:    r[ins.dst] = r[ins.src1] & 0x7FFFFFFFFFFFFFFFULL; break;
+            case Op::FastExp:     setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
+            case Op::FastLog:     setf(ins.dst, l0::quant::fast_log(f64(ins.src1))); break;
+            case Op::FastSqrt:    setf(ins.dst, l0::quant::fast_sqrt(f64(ins.src1))); break;
+            case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
+            case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
+            case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
+            case Op::JumpIfZero:  if (r[ins.src1] == 0) pc = static_cast<std::size_t>(ins.imm); break;
+            case Op::Jump:        pc = static_cast<std::size_t>(ins.imm); break;
+            case Op::GbmMoments: {
+                const uint16_t a = ins.src1;
+                const auto m = l0::quant::discrete_gbm_moments(
+                    f64(a), f64(a + 1), f64(a + 2), f64(a + 3), static_cast<int>(f64(a + 4)));
+                setf(ins.dst, m.M1); setf(ins.dst + 1, m.V); setf(ins.dst + 2, m.D);
+                break;
+            }
+            case Op::McGbm: {
+                const uint16_t a = ins.src1;
+                const auto [p, se] = l0::quant::mc_simulate_gbm(
+                    f64(a), f64(a + 1), f64(a + 2), f64(a + 3), f64(a + 4), f64(a + 5),
+                    static_cast<int>(f64(a + 6)), f64(a + 7) > 0.0,
+                    static_cast<int>(f64(a + 8)), static_cast<int>(f64(a + 9)));
+                setf(ins.dst, p); setf(ins.dst + 1, se);
+                break;
+            }
+            default: break;
+        }
+    }
 }
 
 #if L0_HAS_HANDLES

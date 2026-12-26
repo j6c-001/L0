@@ -98,6 +98,10 @@ enum class Op : uint8_t {
     SeqRead,
     SeqWrite,
     MapFind,
+    JumpIfZero,
+    Jump,
+    GbmMoments,
+    McGbm,
     Ret
 };
 
@@ -175,6 +179,13 @@ struct CompiledIR {
     bool has_batch_guard = false;
     uint16_t batch_guard_end_pc = 0;
 
+    // Optional cold scalar fallback block (`fallback { ... }`) executed on guard/batch_guard trips
+    uint16_t fallback_pc = 0;
+    bool has_fallback = false;
+    std::size_t hot_in_field_count = 0;
+    std::size_t fb_out_field_count = 0;
+    std::array<RecFieldRef, 4> fb_out_fields{};
+
     // Auto-detected 2-stage f64 -> f32 pipeline metadata (computed at consteval via min-cut liveness)
     uint16_t split_pc = 0;
     uint8_t  live_split_count = 0;
@@ -196,9 +207,23 @@ struct CompiledIR {
         return -1;
     }
 
+    [[nodiscard]] constexpr int find_hot_in_field(std::string_view name) const noexcept {
+        for (std::size_t i = 0; i < hot_in_field_count; ++i) {
+            if (in_fields[i].name == name) return static_cast<int>(in_fields[i].reg);
+        }
+        return -1;
+    }
+
     [[nodiscard]] constexpr int find_out_field(std::string_view name) const noexcept {
         for (std::size_t i = 0; i < out_field_count; ++i) {
             if (out_fields[i].name == name) return static_cast<int>(out_fields[i].reg);
+        }
+        return -1;
+    }
+
+    [[nodiscard]] constexpr int find_fb_out_field(std::string_view name) const noexcept {
+        for (std::size_t i = 0; i < fb_out_field_count; ++i) {
+            if (fb_out_fields[i].name == name) return static_cast<int>(fb_out_fields[i].reg);
         }
         return -1;
     }

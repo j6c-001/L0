@@ -59,6 +59,7 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l0::quant::fast_rcp_v(a.v)}; }
 };
 
+#if L0_HAS_QUANT_F64
 template <>
 struct SimdOps<SimdF64> {
     using Scalar = double;
@@ -90,6 +91,7 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 fexpm1(SimdF64 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 frcp(SimdF64 a) noexcept { return {_mm256_div_pd(_mm256_set1_pd(1.0), a.v)}; }
 };
+#endif
 
 template <Inst I, std::size_t NRegs, typename VecT>
 [[gnu::always_inline]] inline void exec_inst_simd(std::array<VecT, NRegs>& r) noexcept {
