@@ -307,6 +307,39 @@ template <CompiledIR IR, FixedString N0, FixedString N1, typename OutT, std::siz
     dst[1] = (r1 >= 0) ? std::bit_cast<double>(r[r1]) : 0.0;
 }
 
+/// Cold out-of-line built-in L0 fallback runner (keeps `sregs` and stack canaries out of hot `run_bucket`).
+template <CompiledIR IR, typename InT, typename OutT, typename... Uniforms>
+[[gnu::noinline, gnu::cold]] void invoke_internal_fallback(
+    const InT* __restrict in_arr, OutT* __restrict out_arr, int k, Uniforms... uniforms) noexcept {
+    if constexpr (IR.has_fallback) {
+        constexpr std::size_t kAllRegs = IR.reg_count > 0 ? IR.reg_count : 1;
+        std::array<uint64_t, kAllRegs> sregs{};
+        StructLayout<InT>::template gather_scalar<IR>(in_arr[k], sregs);
+        std::size_t u = 0;
+        ((sregs[IR.uniform_param_regs[u++]] = std::bit_cast<uint64_t>(static_cast<double>(uniforms))), ...);
+        detail::run_fallback_ir<IR>(sregs);
+        StructLayout<OutT>::template scatter_scalar<IR>(out_arr[k], sregs);
+    }
+}
+
+/// Cold out-of-line per-lane dispatcher for built-in L0 `fallback { ... }` blocks.
+template <CompiledIR IR, typename InT, typename OutT, typename... Uniforms>
+[[gnu::noinline, gnu::cold]] void dispatch_internal_fallback_masked(
+    const InT* __restrict in_arr, OutT* __restrict out_arr,
+    const int* __restrict blk, int rem, int bad_mask, Uniforms... uniforms) noexcept {
+    for (int j = 0; j < rem; ++j) {
+        if (bad_mask & (1 << j)) invoke_internal_fallback<IR>(in_arr, out_arr, blk[j], uniforms...);
+    }
+}
+
+/// Cold out-of-line whole-bucket dispatcher for `batch_guard` trips.
+template <CompiledIR IR, typename InT, typename OutT, typename... Uniforms>
+[[gnu::noinline, gnu::cold]] void dispatch_internal_fallback_all(
+    const InT* __restrict in_arr, OutT* __restrict out_arr,
+    const int* __restrict idx, int n, Uniforms... uniforms) noexcept {
+    for (int i = 0; i < n; ++i) invoke_internal_fallback<IR>(in_arr, out_arr, idx[i], uniforms...);
+}
+
 /// Tag selecting a kernel's built-in L0 `fallback { ... }` block (no C++ callback needed).
 struct InternalFallback {};
 
@@ -326,75 +359,83 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
 [[gnu::always_inline]] inline void run_indexed(
     const Program<IR>& prog, const InT* __restrict in_arr, OutT* __restrict out_arr,
     int* __restrict idx, int n, FallbackFn&& fallback_fn, Uniforms... uniforms) noexcept {
-    constexpr std::size_t kRegs   = IR.reg_count > 0 ? IR.reg_count : 1;
-    constexpr std::size_t kStart  = IR.has_batch_guard ? IR.batch_guard_end_pc : 0;
-    constexpr std::size_t kHotEnd = IR.has_fallback ? IR.fallback_pc : IR.inst_count;
-
-    auto invoke_fb = [&](int k) noexcept {
-        if constexpr (std::is_same_v<std::remove_cvref_t<FallbackFn>, InternalFallback>) {
-            if constexpr (IR.has_fallback) {
-                std::array<uint64_t, kRegs> sregs{};
-                StructLayout<InT>::template gather_scalar<IR>(in_arr[k], sregs);
-                std::size_t u = 0;
-                ((sregs[IR.uniform_param_regs[u++]] = std::bit_cast<uint64_t>(static_cast<double>(uniforms))), ...);
-                detail::run_fallback_ir<IR>(sregs);
-                StructLayout<OutT>::template scatter_scalar<IR>(out_arr[k], sregs);
-            }
-        } else {
-            fallback_fn(k);
-        }
-    };
+    constexpr std::size_t kHotRegs = IR.hot_reg_count > 0 ? IR.hot_reg_count : (IR.reg_count > 0 ? IR.reg_count : 1);
+    constexpr std::size_t kStart   = IR.has_batch_guard ? IR.batch_guard_end_pc : 0;
+    constexpr std::size_t kHotEnd  = IR.has_fallback ? IR.fallback_pc : IR.inst_count;
+    constexpr bool kInternalFb     = std::is_same_v<std::remove_cvref_t<FallbackFn>, InternalFallback>;
 
     if constexpr (IR.has_batch_guard) {
-        std::array<uint64_t, kRegs> sregs{};
+        constexpr std::size_t kBgRegs = IR.batch_guard_reg_count > 0 ? IR.batch_guard_reg_count : kHotRegs;
+        std::array<uint64_t, kBgRegs> bregs{};
         std::size_t u = 0;
-        ((sregs[IR.uniform_param_regs[u++]] = std::bit_cast<uint64_t>(static_cast<double>(uniforms))), ...);
-        detail::run_straight_line_range<IR, 0>(sregs, std::make_index_sequence<kStart>{});
-        if (__builtin_expect(sregs[IR.batch_guard_reg] != 0, 0)) {
-            for (int i = 0; i < n; ++i) invoke_fb(idx[i]);
+        ((bregs[IR.uniform_param_regs[u++]] = std::bit_cast<uint64_t>(static_cast<double>(uniforms))), ...);
+        detail::run_straight_line_range<IR, 0>(bregs, std::make_index_sequence<kStart>{});
+        if (__builtin_expect(bregs[IR.batch_guard_reg] != 0, 0)) {
+            if constexpr (kInternalFb) {
+                dispatch_internal_fallback_all<IR>(in_arr, out_arr, idx, n, uniforms...);
+            } else {
+                for (int i = 0; i < n; ++i) fallback_fn(idx[i]);
+            }
             return;
         }
     }
 
+    auto dispatch_lanes = [&](const int* blk, int rem, int bad_mask) noexcept {
+        if constexpr (kInternalFb) {
+            dispatch_internal_fallback_masked<IR>(in_arr, out_arr, blk, rem, bad_mask, uniforms...);
+        } else {
+            dispatch_masked_fallback(blk, rem, bad_mask, fallback_fn);
+        }
+    };
+
     if constexpr (std::is_same_v<VecT, SimdAuto>) {
         if constexpr (IR.split_pc == 0) {
             constexpr std::size_t kBody = kHotEnd - kStart;
-            run_indexed<SimdF32>(
-                idx, n,
-                [&] [[gnu::always_inline]] (int, const int* blk) noexcept -> int {
-                    std::array<SimdF32, kRegs> vregs;
-                    StructLayout<InT>::template gather<SimdF32, IR>(in_arr, blk, vregs);
-                    std::size_t u = 0;
-                    ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<SimdF32>::set1(static_cast<double>(uniforms))), ...);
-                    detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kBody>{});
-                    StructLayout<OutT>::template scatter<SimdF32, IR>(out_arr, blk, vregs);
-                    if constexpr (IR.has_guard) return detail::SimdOps<SimdF32>::movemask(vregs[IR.guard_reg]);
-                    else return 0;
-                },
-                invoke_fb);
+            pad_indices8(idx, n);
+            for (int i = 0; i < n; i += 8) {
+                std::array<SimdF32, kHotRegs> vregs;
+                StructLayout<InT>::template gather<SimdF32, IR>(in_arr, idx + i, vregs);
+                std::size_t u = 0;
+                ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<SimdF32>::set1(static_cast<double>(uniforms))), ...);
+                detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kBody>{});
+                StructLayout<OutT>::template scatter<SimdF32, IR>(out_arr, idx + i, vregs);
+                if constexpr (IR.has_guard) {
+                    const int bad_mask = detail::SimdOps<SimdF32>::movemask(vregs[IR.guard_reg]);
+                    if (__builtin_expect(bad_mask != 0, 0)) {
+                        dispatch_lanes(idx + i, std::min(8, n - i), bad_mask);
+                    }
+                }
+            }
         }
 #if L0_HAS_BATCH_F64
         else {
+            auto invoke_fb = [&](int k) noexcept {
+                if constexpr (kInternalFb) invoke_internal_fallback<IR>(in_arr, out_arr, k, uniforms...);
+                else fallback_fn(k);
+            };
             run_indexed_split_f64_f32<IR, kStart, kHotEnd>(in_arr, out_arr, idx, n, invoke_fb, uniforms...);
         }
 #endif
         return;
     } else {
         (void)prog;
+        constexpr int kLanes = static_cast<int>(detail::SimdOps<VecT>::kLanes);
         constexpr std::size_t kBody = kHotEnd - kStart;
-        run_indexed<VecT>(
-            idx, n,
-            [&] [[gnu::always_inline]] (int, const int* blk) noexcept -> int {
-                std::array<VecT, kRegs> vregs;
-                StructLayout<InT>::template gather<VecT, IR>(in_arr, blk, vregs);
-                std::size_t u = 0;
-                ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<VecT>::set1(static_cast<double>(uniforms))), ...);
-                detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kBody>{});
-                StructLayout<OutT>::template scatter<VecT, IR>(out_arr, blk, vregs);
-                if constexpr (IR.has_guard) return detail::SimdOps<VecT>::movemask(vregs[IR.guard_reg]);
-                else return 0;
-            },
-            invoke_fb);
+        pad_indices8(idx, n);
+        for (int i = 0; i < n; i += kLanes) {
+            std::array<VecT, kHotRegs> vregs;
+            StructLayout<InT>::template gather<VecT, IR>(in_arr, idx + i, vregs);
+            std::size_t u = 0;
+            ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<VecT>::set1(static_cast<double>(uniforms))), ...);
+            detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kBody>{});
+            StructLayout<OutT>::template scatter<VecT, IR>(out_arr, idx + i, vregs);
+            if constexpr (IR.has_guard) {
+                const int bad_mask = detail::SimdOps<VecT>::movemask(vregs[IR.guard_reg]);
+                if (__builtin_expect(bad_mask != 0, 0)) {
+                    dispatch_lanes(idx + i, std::min(kLanes, n - i), bad_mask);
+                }
+            }
+        }
     }
 }
 

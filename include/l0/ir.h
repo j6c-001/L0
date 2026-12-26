@@ -181,6 +181,8 @@ struct CompiledIR {
 
     // Optional cold scalar fallback block (`fallback { ... }`) executed on guard/batch_guard trips
     uint16_t fallback_pc = 0;
+    uint16_t hot_reg_count = 0;
+    uint16_t batch_guard_reg_count = 0;
     bool has_fallback = false;
     std::size_t hot_in_field_count = 0;
     std::size_t fb_out_field_count = 0;

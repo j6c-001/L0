@@ -242,6 +242,7 @@ struct Compiler {
         }
         if (!ir.has_fallback) {
             ir.hot_in_field_count = ir.in_field_count;
+            ir.hot_reg_count = static_cast<uint16_t>(ir.reg_count);
             ir.fallback_pc = static_cast<uint16_t>(ir.inst_count);
         }
         compute_auto_split();
@@ -546,6 +547,7 @@ struct Compiler {
                 advance();
                 ir.has_fallback = true;
                 ir.fallback_pc = static_cast<uint16_t>(ir.inst_count);
+                ir.hot_reg_count = static_cast<uint16_t>(ir.reg_count);
                 ir.hot_in_field_count = ir.in_field_count;
                 const std::size_t saved_vars = var_count;
                 var_count = ir.param_count;
@@ -572,6 +574,7 @@ struct Compiler {
                     ir.batch_guard_reg = dst;
                 }
                 ir.batch_guard_end_pc = static_cast<uint16_t>(ir.inst_count);
+                ir.batch_guard_reg_count = static_cast<uint16_t>(ir.reg_count);
                 return;
             }
             if (cur.text == "guard") {

@@ -59,40 +59,6 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l0::quant::fast_rcp_v(a.v)}; }
 };
 
-#if L0_HAS_QUANT_F64
-template <>
-struct SimdOps<SimdF64> {
-    using Scalar = double;
-    static constexpr std::size_t kLanes = 4;
-    [[gnu::always_inline]] static SimdF64 set1(double v) noexcept { return {_mm256_set1_pd(v)}; }
-    [[gnu::always_inline]] static SimdF64 loadu(const double* p) noexcept { return {_mm256_loadu_pd(p)}; }
-    [[gnu::always_inline]] static void storeu(double* p, SimdF64 a) noexcept { _mm256_storeu_pd(p, a.v); }
-    [[gnu::always_inline]] static SimdF64 add(SimdF64 a, SimdF64 b) noexcept { return {_mm256_add_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 sub(SimdF64 a, SimdF64 b) noexcept { return {_mm256_sub_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 mul(SimdF64 a, SimdF64 b) noexcept { return {_mm256_mul_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 div(SimdF64 a, SimdF64 b) noexcept { return {_mm256_div_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 neg(SimdF64 a) noexcept { return {_mm256_xor_pd(a.v, _mm256_set1_pd(-0.0))}; }
-    [[gnu::always_inline]] static SimdF64 abs(SimdF64 a) noexcept { return {_mm256_andnot_pd(_mm256_set1_pd(-0.0), a.v)}; }
-    [[gnu::always_inline]] static SimdF64 vmin(SimdF64 a, SimdF64 b) noexcept { return {_mm256_min_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 vmax(SimdF64 a, SimdF64 b) noexcept { return {_mm256_max_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 cmp_lt(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_LT_OQ)}; }
-    [[gnu::always_inline]] static SimdF64 cmp_le(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_LE_OQ)}; }
-    [[gnu::always_inline]] static SimdF64 cmp_gt(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_GT_OQ)}; }
-    [[gnu::always_inline]] static SimdF64 cmp_ge(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_GE_OQ)}; }
-    [[gnu::always_inline]] static SimdF64 mask_or(SimdF64 a, SimdF64 b) noexcept { return {_mm256_or_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 mask_and(SimdF64 a, SimdF64 b) noexcept { return {_mm256_and_pd(a.v, b.v)}; }
-    [[gnu::always_inline]] static SimdF64 mask_not(SimdF64 a) noexcept { return {_mm256_andnot_pd(a.v, _mm256_castsi256_pd(_mm256_set1_epi64x(-1)))}; }
-    [[gnu::always_inline]] static int movemask(SimdF64 a) noexcept { return _mm256_movemask_pd(a.v); }
-    [[gnu::always_inline]] static SimdF64 select(SimdF64 m, SimdF64 a, SimdF64 b) noexcept { return {_mm256_blendv_pd(b.v, a.v, m.v)}; }
-    [[gnu::always_inline]] static SimdF64 fexp(SimdF64 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
-    [[gnu::always_inline]] static SimdF64 flog(SimdF64 a) noexcept { return {l0::quant::fast_log_v(a.v)}; }
-    [[gnu::always_inline]] static SimdF64 fsqrt(SimdF64 a) noexcept { return {l0::quant::fast_sqrt_v(a.v)}; }
-    [[gnu::always_inline]] static SimdF64 fncdf(SimdF64 a) noexcept { return {l0::quant::fast_norm_cdf_v(a.v)}; }
-    [[gnu::always_inline]] static SimdF64 fexpm1(SimdF64 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
-    [[gnu::always_inline]] static SimdF64 frcp(SimdF64 a) noexcept { return {_mm256_div_pd(_mm256_set1_pd(1.0), a.v)}; }
-};
-#endif
-
 template <Inst I, std::size_t NRegs, typename VecT>
 [[gnu::always_inline]] inline void exec_inst_simd(std::array<VecT, NRegs>& r) noexcept {
     using Ops = SimdOps<VecT>;
