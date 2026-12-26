@@ -15,6 +15,10 @@
 #include <immintrin.h>
 #endif
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
 namespace l0 {
 
 // =============================================================================
@@ -76,6 +80,7 @@ struct RingConfig {
     std::size_t    prod_pref_near = 0;                      // Producer near prefetchw (0 = use prefetch_dist)
     std::size_t    prod_pref_far  = 0;                      // Producer far  prefetchw (0 = disabled)
     bool           burst_prime    = false;                  // Prime t+1..t+prefetch_dist on burst start
+    bool           hugepages      = false;                  // Try 2MB MAP_HUGETLB for DynamicRing >= 64KB
 };
 
 /// Curated compile-time presets for common HFT / systems workloads.
@@ -100,11 +105,12 @@ consteval RingConfig MaxThroughput(
 }
 
 /// Cross-CCX / cross-die fabric-pipelined SPSC: 1-cache-line handoff, 128B stride,
-/// dual-stage producer prefetchw (4, 12), and burst-priming consumer prefetcht0 (4).
+/// dual-stage producer prefetchw (4, 20), and unrolled burst-priming consumer prefetcht0 (8)
+/// sized by Little's Law to hide ~300-cycle Zen 2 Infinity Fabric latency.
 consteval RingConfig CrossCCX(
     std::size_t cap = 1024, OverflowPolicy ov = OverflowPolicy::Reject) noexcept {
     return RingConfig{cap, spatial_prefetch_guard, true, spatial_prefetch_guard,
-                      4, ov, 4, 12, true};
+                      8, ov, 4, 20, true, false};
 }
 
 } // namespace RingPreset
@@ -238,20 +244,28 @@ class InlineSeqRing {
         }
     }
 
+    template <std::size_t... Ds>
+    [[gnu::always_inline]] void prefetch_cons_burst(
+        uint64_t idx, const RingCursor<kCap>& cur, std::index_sequence<Ds...>) const noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        (__builtin_prefetch(&slots_[cur.lookahead(idx, Ds + 1)], 0, 3), ...);
+#else
+        (void)idx; (void)cur;
+#endif
+    }
+
     [[gnu::always_inline]] void prefetch_cons(uint64_t idx, const RingCursor<kCap>& cur) noexcept {
         if constexpr (kBurstPrime) {
-#if defined(__GNUC__) || defined(__clang__)
             if (was_empty_) {
                 was_empty_ = false;
-                for (std::size_t d = 1; d <= Cfg.prefetch_dist; ++d) {
-                    __builtin_prefetch(&slots_[cur.lookahead(idx, d)], 0, 3);
-                }
+                prefetch_cons_burst(idx, cur, std::make_index_sequence<Cfg.prefetch_dist>{});
             } else {
+#if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(&slots_[cur.lookahead(idx, Cfg.prefetch_dist)], 0, 3);
-            }
 #else
-            (void)idx; (void)cur;
+                (void)idx; (void)cur;
 #endif
+            }
         } else if constexpr (Cfg.prefetch_dist > 0) {
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(&slots_[cur.lookahead(idx, Cfg.prefetch_dist)], 0, 3);
@@ -684,8 +698,19 @@ class DynamicRing {
     Slot* cons_slots_{nullptr};
     std::size_t cons_mask_{0};
 
-    // Backing allocation pointer (only touched in ctor/dtor).
+    // Backing allocation metadata (only touched in ctor/dtor).
     alignas(kPad) Slot* alloc_slots_{nullptr};
+    std::size_t mmap_bytes_{0};
+
+    template <std::size_t... Ds>
+    [[gnu::always_inline]] static void prefetch_burst_slots(
+        const Slot* slots, uint64_t t, std::size_t mask, std::index_sequence<Ds...>) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        (__builtin_prefetch(&slots[(t + Ds + 1) & mask], 0, 3), ...);
+#else
+        (void)slots; (void)t; (void)mask;
+#endif
+    }
 
 public:
     static constexpr RingConfig config = Cfg;
@@ -694,7 +719,24 @@ public:
         const std::size_t cap = (capacity > 0 && std::has_single_bit(capacity))
             ? capacity : std::bit_ceil(capacity ? capacity : std::size_t(1));
         const std::size_t bytes = cap * sizeof(Slot);
-        void* raw = ::operator new(bytes, std::align_val_t{kPad});
+        void* raw = nullptr;
+#if defined(__linux__) && defined(MAP_HUGETLB)
+        if constexpr (Cfg.hugepages) {
+            constexpr std::size_t kHugePage = 2ULL * 1024ULL * 1024ULL;
+            if (bytes >= 64ULL * 1024ULL) {
+                const std::size_t map_len = (bytes + kHugePage - 1) & ~(kHugePage - 1);
+                void* p = ::mmap(nullptr, map_len, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+                if (p != MAP_FAILED) {
+                    raw = p;
+                    mmap_bytes_ = map_len;
+                }
+            }
+        }
+#endif
+        if (!raw) {
+            raw = ::operator new(bytes, std::align_val_t{kPad});
+        }
         alloc_slots_ = static_cast<Slot*>(raw);
         for (std::size_t i = 0; i < cap; ++i) {
             new (&alloc_slots_[i]) Slot{};
@@ -711,6 +753,12 @@ public:
 
     ~DynamicRing() {
         if (alloc_slots_) {
+#if defined(__linux__)
+            if (mmap_bytes_ > 0) {
+                ::munmap(alloc_slots_, mmap_bytes_);
+                return;
+            }
+#endif
             ::operator delete(alloc_slots_, std::align_val_t{kPad});
         }
     }
@@ -720,9 +768,9 @@ public:
 
     [[gnu::always_inline]] bool try_push(const T& value) noexcept {
         const uint64_t h = head_.load(std::memory_order_relaxed);
-        if (h - cached_tail_ >= prod_cap_) {
+        if (h - cached_tail_ >= prod_cap_) [[unlikely]] {
             cached_tail_ = tail_.load(std::memory_order_acquire);
-            if (h - cached_tail_ >= prod_cap_) {
+            if (h - cached_tail_ >= prod_cap_) [[unlikely]] {
                 if constexpr (Cfg.overflow == OverflowPolicy::SpinWait) {
                     AdaptiveSpinner spinner;
                     while (h - cached_tail_ >= prod_cap_) {
@@ -768,16 +816,14 @@ public:
             return false;
         }
         if constexpr (Cfg.burst_prime && (Cfg.prefetch_dist > 1)) {
-#if defined(__GNUC__) || defined(__clang__)
             if (was_empty_) {
                 was_empty_ = false;
-                for (std::size_t d = 1; d <= Cfg.prefetch_dist; ++d) {
-                    __builtin_prefetch(&slots[(t + d) & mask], 0, 3);
-                }
+                prefetch_burst_slots(slots, t, mask, std::make_index_sequence<Cfg.prefetch_dist>{});
             } else {
+#if defined(__GNUC__) || defined(__clang__)
                 __builtin_prefetch(&slots[(t + Cfg.prefetch_dist) & mask], 0, 3);
-            }
 #endif
+            }
         } else if constexpr (Cfg.prefetch_dist > 0) {
 #if defined(__GNUC__) || defined(__clang__)
             __builtin_prefetch(&slots[(t + Cfg.prefetch_dist) & mask], 0, 3);
