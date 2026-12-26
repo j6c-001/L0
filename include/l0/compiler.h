@@ -1200,7 +1200,7 @@ template <CompiledIR IR, std::size_t NRegs, std::size_t... PCs>
 }
 
 template <CompiledIR IR, std::size_t NRegs>
-[[gnu::noinline, gnu::cold]] inline void run_fallback_ir(std::array<uint64_t, NRegs>& r) noexcept {
+[[gnu::noinline]] inline void run_fallback_ir(std::array<uint64_t, NRegs>& r) noexcept {
     auto f64 = [&](uint16_t idx) noexcept { return std::bit_cast<double>(r[idx]); };
     auto setf = [&](uint16_t idx, double v) noexcept { r[idx] = std::bit_cast<uint64_t>(v); };
     for (std::size_t pc = IR.fallback_pc; pc < IR.inst_count; ) {
