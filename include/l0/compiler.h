@@ -1199,12 +1199,23 @@ template <CompiledIR IR, std::size_t NRegs, std::size_t... PCs>
     (exec_inst<IR.insts[PCs]>(regs), ...);
 }
 
-template <CompiledIR IR, std::size_t NRegs>
-[[gnu::noinline]] inline void run_fallback_ir(std::array<uint64_t, NRegs>& r) noexcept {
+template <CompiledIR IR>
+consteval auto extract_fallback_insts() noexcept {
+    constexpr std::size_t kCount = IR.has_fallback ? (IR.inst_count - IR.fallback_pc) : 0;
+    std::array<Inst, (kCount > 0 ? kCount : 1)> out{};
+    for (std::size_t i = 0; i < kCount; ++i) {
+        out[i] = IR.insts[IR.fallback_pc + i];
+    }
+    return out;
+}
+
+/// Single shared non-template cold fallback executor (keeps binary & .rodata tiny: ~30 KB vs 175 KB).
+[[gnu::noinline]] inline void run_fallback_ops(
+    const Inst* __restrict insts, std::size_t count, std::size_t base_pc, uint64_t* __restrict r) noexcept {
     auto f64 = [&](uint16_t idx) noexcept { return std::bit_cast<double>(r[idx]); };
     auto setf = [&](uint16_t idx, double v) noexcept { r[idx] = std::bit_cast<uint64_t>(v); };
-    for (std::size_t pc = IR.fallback_pc; pc < IR.inst_count; ) {
-        const Inst& ins = IR.insts[pc++];
+    for (std::size_t off = 0; off < count; ) {
+        const Inst& ins = insts[off++];
         switch (ins.op) {
             case Op::Nop: break;
             case Op::Ret: return;
@@ -1252,8 +1263,8 @@ template <CompiledIR IR, std::size_t NRegs>
             case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
             case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
             case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
-            case Op::JumpIfZero:  if (r[ins.src1] == 0) pc = static_cast<std::size_t>(ins.imm); break;
-            case Op::Jump:        pc = static_cast<std::size_t>(ins.imm); break;
+            case Op::JumpIfZero:  if (r[ins.src1] == 0) off = static_cast<std::size_t>(ins.imm) - base_pc; break;
+            case Op::Jump:        off = static_cast<std::size_t>(ins.imm) - base_pc; break;
             case Op::GbmMoments: {
                 const uint16_t a = ins.src1;
                 const auto m = l0::quant::discrete_gbm_moments(
@@ -1272,6 +1283,14 @@ template <CompiledIR IR, std::size_t NRegs>
             }
             default: break;
         }
+    }
+}
+
+template <CompiledIR IR, std::size_t NRegs>
+[[gnu::always_inline]] inline void run_fallback_ir(std::array<uint64_t, NRegs>& r) noexcept {
+    if constexpr (IR.has_fallback) {
+        static constexpr auto kFbInsts = extract_fallback_insts<IR>();
+        run_fallback_ops(kFbInsts.data(), IR.inst_count - IR.fallback_pc, IR.fallback_pc, r.data());
     }
 }
 
