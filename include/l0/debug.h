@@ -73,6 +73,7 @@ namespace l0 {
         case Op::FastNormCdf:  return "FAST_NCDF";
         case Op::FastExpm1:    return "FAST_EXPM1";
         case Op::FastRcp:      return "FAST_RCP";
+        case Op::FastRsqrt:    return "FAST_RSQRT";
         case Op::ToF64:        return "TO_F64";
         case Op::ToU64:        return "TO_U64";
         case Op::BitExtract:   return "BEXTR";

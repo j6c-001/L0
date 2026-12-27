@@ -69,13 +69,18 @@ struct Compiler {
     Lexer lex;
     Token cur{};
     CompiledIR ir{};
-    std::array<VarEntry, 64> vars{};
+    std::array<VarEntry, 128> vars{};
     std::size_t var_count = 0;
     std::array<BitFieldDef, kMaxBitfields> bitfields{};
     std::size_t bf_count = 0;
     bool has_return = false;
     bool explicit_ret_type = false;
     bool in_fallback = false;
+    static constexpr std::size_t kMaxLoopDepth = 8;
+    static constexpr std::size_t kMaxBreaksPerLoop = 16;
+    std::size_t loop_depth = 0;
+    std::array<std::array<std::size_t, kMaxBreaksPerLoop>, kMaxLoopDepth> loop_breaks{};
+    std::array<std::size_t, kMaxLoopDepth> loop_break_counts{};
 
     consteval explicit Compiler(std::string_view src) : lex{src, 0, 1, 1} {
         cur = lex.next();
@@ -297,6 +302,7 @@ struct Compiler {
                 case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
                 case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
                 case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
+                case Op::FastRsqrt:
                 case Op::ToF64: case Op::ToU64: case Op::Ret:
                     mark_use(ins.src1);
                     break;
@@ -481,6 +487,50 @@ struct Compiler {
                 ++ir.unrolled_iters;
             }
             expect(TokKind::RBrace, "l0::Compiler: expected '}' after unroll for body");
+            return;
+        }
+
+        if (cur.kind == TokKind::While) {
+            if (!in_fallback) {
+                throw "l0::Compiler: while loops are only allowed inside fallback { ... } blocks";
+            }
+            if (loop_depth >= kMaxLoopDepth) {
+                throw "l0::Compiler: exceeded maximum nested while loop depth";
+            }
+            advance();
+            const std::size_t loop_start_pc = ir.inst_count;
+            const ExprVal cond = parse_expr();
+            const std::size_t jz_pc = ir.inst_count;
+            emit(Inst{Op::JumpIfZero, ValueType::Bool, 0, cond.reg, 0, 0, 0, {}});
+            loop_break_counts[loop_depth] = 0;
+            ++loop_depth;
+            const std::size_t saved_vars = var_count;
+            expect(TokKind::LBrace, "l0::Compiler: expected '{' after while condition");
+            parse_block();
+            expect(TokKind::RBrace, "l0::Compiler: expected '}' after while body");
+            var_count = saved_vars;
+            emit(Inst{Op::Jump, ValueType::Bool, 0, 0, 0, 0, static_cast<uint64_t>(loop_start_pc), {}});
+            const uint64_t after_pc = static_cast<uint64_t>(ir.inst_count);
+            ir.insts[jz_pc].imm = after_pc;
+            --loop_depth;
+            for (std::size_t b = 0; b < loop_break_counts[loop_depth]; ++b) {
+                ir.insts[loop_breaks[loop_depth][b]].imm = after_pc;
+            }
+            return;
+        }
+
+        if (cur.kind == TokKind::Break) {
+            if (!in_fallback || loop_depth == 0) {
+                throw "l0::Compiler: break is only allowed inside fallback while loops";
+            }
+            advance();
+            expect(TokKind::Semi, "l0::Compiler: expected ';' after break");
+            const std::size_t depth = loop_depth - 1;
+            if (loop_break_counts[depth] >= kMaxBreaksPerLoop) {
+                throw "l0::Compiler: exceeded maximum breaks in a single while loop";
+            }
+            loop_breaks[depth][loop_break_counts[depth]++] = ir.inst_count;
+            emit(Inst{Op::Jump, ValueType::Bool, 0, 0, 0, 0, 0, {}});
             return;
         }
 
@@ -972,7 +1022,8 @@ struct Compiler {
                 }
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
                     name == "fast_sin" || name == "fast_cos" ||
-                    name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp") {
+                    name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
+                    name == "fast_rsqrt") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
@@ -983,6 +1034,7 @@ struct Compiler {
                     if (name == "fast_norm_cdf") op = Op::FastNormCdf;
                     if (name == "fast_expm1")    op = Op::FastExpm1;
                     if (name == "fast_rcp")      op = Op::FastRcp;
+                    if (name == "fast_rsqrt")    op = Op::FastRsqrt;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
@@ -1168,6 +1220,8 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_expm1(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastRcp) {
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / std::bit_cast<double>(r[I.src1]));
+    } else if constexpr (I.op == Op::FastRsqrt) {
+        r[I.dst] = std::bit_cast<uint64_t>(1.0 / l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::ToF64) {
         r[I.dst] = std::bit_cast<uint64_t>(static_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::ToU64) {
@@ -1249,10 +1303,26 @@ consteval auto extract_fallback_insts() noexcept {
                 if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) != f64(ins.src2)) ? 1ULL : 0ULL;
                 else r[ins.dst] = (r[ins.src1] != r[ins.src2]) ? 1ULL : 0ULL;
                 break;
-            case Op::Lt:     r[ins.dst] = (f64(ins.src1) <  f64(ins.src2)) ? 1ULL : 0ULL; break;
-            case Op::Le:     r[ins.dst] = (f64(ins.src1) <= f64(ins.src2)) ? 1ULL : 0ULL; break;
-            case Op::Gt:     r[ins.dst] = (f64(ins.src1) >  f64(ins.src2)) ? 1ULL : 0ULL; break;
-            case Op::Ge:     r[ins.dst] = (f64(ins.src1) >= f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Lt:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) < f64(ins.src2)) ? 1ULL : 0ULL;
+                else if (is_signed_type(ins.type)) r[ins.dst] = (static_cast<int64_t>(r[ins.src1]) < static_cast<int64_t>(r[ins.src2])) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] < r[ins.src2]) ? 1ULL : 0ULL;
+                break;
+            case Op::Le:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) <= f64(ins.src2)) ? 1ULL : 0ULL;
+                else if (is_signed_type(ins.type)) r[ins.dst] = (static_cast<int64_t>(r[ins.src1]) <= static_cast<int64_t>(r[ins.src2])) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] <= r[ins.src2]) ? 1ULL : 0ULL;
+                break;
+            case Op::Gt:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) > f64(ins.src2)) ? 1ULL : 0ULL;
+                else if (is_signed_type(ins.type)) r[ins.dst] = (static_cast<int64_t>(r[ins.src1]) > static_cast<int64_t>(r[ins.src2])) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] > r[ins.src2]) ? 1ULL : 0ULL;
+                break;
+            case Op::Ge:
+                if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) >= f64(ins.src2)) ? 1ULL : 0ULL;
+                else if (is_signed_type(ins.type)) r[ins.dst] = (static_cast<int64_t>(r[ins.src1]) >= static_cast<int64_t>(r[ins.src2])) ? 1ULL : 0ULL;
+                else r[ins.dst] = (r[ins.src1] >= r[ins.src2]) ? 1ULL : 0ULL;
+                break;
             case Op::Select: r[ins.dst] = (r[ins.src1] != 0) ? r[ins.src2] : r[ins.src3]; break;
             case Op::Min:    setf(ins.dst, f64(ins.src1) < f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
             case Op::Max:    setf(ins.dst, f64(ins.src1) > f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
@@ -1263,8 +1333,10 @@ consteval auto extract_fallback_insts() noexcept {
             case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
             case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
             case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
+            case Op::FastRsqrt:   setf(ins.dst, 1.0 / l0::quant::fast_sqrt(f64(ins.src1))); break;
             case Op::JumpIfZero:  if (r[ins.src1] == 0) off = static_cast<std::size_t>(ins.imm) - base_pc; break;
             case Op::Jump:        off = static_cast<std::size_t>(ins.imm) - base_pc; break;
+#if L0_HAS_QUANT_MC
             case Op::GbmMoments: {
                 const uint16_t a = ins.src1;
                 const auto m = l0::quant::discrete_gbm_moments(
@@ -1281,6 +1353,7 @@ consteval auto extract_fallback_insts() noexcept {
                 setf(ins.dst, p); setf(ins.dst + 1, se);
                 break;
             }
+#endif
             default: break;
         }
     }

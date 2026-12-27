@@ -23,6 +23,8 @@ enum class TokKind : uint8_t {
     Unroll,
     For,
     In,
+    While,
+    Break,
     True,
     False,
     LParen,
@@ -131,6 +133,8 @@ struct Lexer {
             if (sv == "unroll")   return {TokKind::Unroll, sv, 0, tok_line, tok_col};
             if (sv == "for")      return {TokKind::For, sv, 0, tok_line, tok_col};
             if (sv == "in")       return {TokKind::In, sv, 0, tok_line, tok_col};
+            if (sv == "while")    return {TokKind::While, sv, 0, tok_line, tok_col};
+            if (sv == "break")    return {TokKind::Break, sv, 0, tok_line, tok_col};
             if (sv == "true")     return {TokKind::True, sv, 1, tok_line, tok_col};
             if (sv == "false")    return {TokKind::False, sv, 0, tok_line, tok_col};
             return {TokKind::Ident, sv, 0, tok_line, tok_col};

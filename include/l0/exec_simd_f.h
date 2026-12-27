@@ -42,12 +42,15 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 abs(SimdF32 a) noexcept { return {_mm256_andnot_ps(_mm256_set1_ps(-0.0f), a.v)}; }
     [[gnu::always_inline]] static SimdF32 vmin(SimdF32 a, SimdF32 b) noexcept { return {_mm256_min_ps(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF32 vmax(SimdF32 a, SimdF32 b) noexcept { return {_mm256_max_ps(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_eq(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_EQ_OQ)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ne(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_NEQ_UQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_lt(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_LT_OQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_le(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_LE_OQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_gt(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_GT_OQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_ge(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_GE_OQ)}; }
     [[gnu::always_inline]] static SimdF32 mask_or(SimdF32 a, SimdF32 b) noexcept { return {_mm256_or_ps(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF32 mask_and(SimdF32 a, SimdF32 b) noexcept { return {_mm256_and_ps(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 mask_xor(SimdF32 a, SimdF32 b) noexcept { return {_mm256_xor_ps(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF32 mask_not(SimdF32 a) noexcept { return {_mm256_andnot_ps(a.v, _mm256_castsi256_ps(_mm256_set1_epi32(-1)))}; }
     [[gnu::always_inline]] static int movemask(SimdF32 a) noexcept { return _mm256_movemask_ps(a.v); }
     [[gnu::always_inline]] static SimdF32 select(SimdF32 m, SimdF32 a, SimdF32 b) noexcept { return {_mm256_blendv_ps(b.v, a.v, m.v)}; }
@@ -57,6 +60,7 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fncdf(SimdF32 a) noexcept { return {l0::quant::fast_norm_cdf_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fexpm1(SimdF32 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l0::quant::fast_rcp_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 frsqrt(SimdF32 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
 };
 
 template <Inst I, std::size_t NRegs, typename VecT>
@@ -84,6 +88,10 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::vmin(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Max) {
         r[I.dst] = Ops::vmax(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Eq) {
+        r[I.dst] = Ops::cmp_eq(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Ne) {
+        r[I.dst] = Ops::cmp_ne(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Lt) {
         r[I.dst] = Ops::cmp_lt(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Le) {
@@ -96,6 +104,8 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::mask_or(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::BitAnd) {
         r[I.dst] = Ops::mask_and(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::BitXor) {
+        r[I.dst] = Ops::mask_xor(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::LogNot) {
         r[I.dst] = Ops::mask_not(r[I.src1]);
     } else if constexpr (I.op == Op::Select) {
@@ -112,6 +122,8 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::fexpm1(r[I.src1]);
     } else if constexpr (I.op == Op::FastRcp) {
         r[I.dst] = Ops::frcp(r[I.src1]);
+    } else if constexpr (I.op == Op::FastRsqrt) {
+        r[I.dst] = Ops::frsqrt(r[I.src1]);
     }
 }
 

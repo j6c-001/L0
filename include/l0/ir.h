@@ -86,6 +86,7 @@ enum class Op : uint8_t {
     FastNormCdf,
     FastExpm1,
     FastRcp,
+    FastRsqrt,
     ToF64,
     ToU64,
     BitExtract,
@@ -134,8 +135,8 @@ struct AuditReport {
 };
 
 inline constexpr std::size_t kMaxParams    = 12;
-inline constexpr std::size_t kMaxRegs      = 1024;
-inline constexpr std::size_t kMaxInsts     = 1024;
+inline constexpr std::size_t kMaxRegs      = 1536;
+inline constexpr std::size_t kMaxInsts     = 1536;
 inline constexpr std::size_t kMaxBitfields = 4;
 inline constexpr std::size_t kMaxBfFields  = 8;
 inline constexpr std::size_t kMaxRecFields = 12;

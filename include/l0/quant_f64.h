@@ -11,6 +11,15 @@ namespace l0::quant {
     return _mm256_sqrt_pd(x);
 }
 
+// 1/sqrt(x) to ~35 bits (~4e-11 rel err) via 12-bit rsqrt_ps + 1 cubic refinement step (4 FMAs).
+[[gnu::always_inline]] inline __m256d fast_rsqrt_v(__m256d x) noexcept {
+    const __m256d one  = _mm256_set1_pd(1.0);
+    const __m256d y0   = _mm256_cvtps_pd(_mm_rsqrt_ps(_mm256_cvtpd_ps(x)));
+    const __m256d e    = _mm256_fnmadd_pd(x, _mm256_mul_pd(y0, y0), one);
+    const __m256d poly = _mm256_fmadd_pd(e, _mm256_fmadd_pd(e, _mm256_set1_pd(0.375), _mm256_set1_pd(0.5)), one);
+    return _mm256_mul_pd(y0, poly);
+}
+
 [[gnu::always_inline]] inline __m256d fast_exp_v(__m256d x) noexcept {
     x = _mm256_max_pd(_mm256_set1_pd(-708.0), _mm256_min_pd(_mm256_set1_pd(709.0), x));
     const __m256d kf = _mm256_round_pd(_mm256_mul_pd(x, _mm256_set1_pd(1.44269504088896340736)),
