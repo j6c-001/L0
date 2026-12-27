@@ -20,6 +20,15 @@ namespace l0::quant {
     return _mm256_mul_pd(y0, poly);
 }
 
+// Branchless degree-5 Chebyshev Estrin exp(x) accurate to ~4e-11 on x in [-0.20, 0].
+[[gnu::always_inline]] inline __m256d fast_exp_small_v(__m256d x) noexcept {
+    const __m256d x2  = _mm256_mul_pd(x, x);
+    const __m256d p01 = _mm256_fmadd_pd(x, _mm256_set1_pd(0.99999998564769343), _mm256_set1_pd(0.9999999999601481));
+    const __m256d p23 = _mm256_fmadd_pd(x, _mm256_set1_pd(0.16664869216983141), _mm256_set1_pd(0.49999916104830083));
+    const __m256d p45 = _mm256_fmadd_pd(x, _mm256_set1_pd(0.0075430046357164802), _mm256_set1_pd(0.041491915971173889));
+    return _mm256_fmadd_pd(x2, _mm256_fmadd_pd(x2, p45, p23), p01);
+}
+
 [[gnu::always_inline]] inline __m256d fast_exp_v(__m256d x) noexcept {
     x = _mm256_max_pd(_mm256_set1_pd(-708.0), _mm256_min_pd(_mm256_set1_pd(709.0), x));
     const __m256d kf = _mm256_round_pd(_mm256_mul_pd(x, _mm256_set1_pd(1.44269504088896340736)),

@@ -13,6 +13,13 @@
 #include <l0/lexer.h>
 #include <l0/quant.h>
 
+#if __has_include(<l0/compiler_auto_split.h>)
+#include <l0/compiler_auto_split.h>
+#define L0_HAS_AUTO_SPLIT 1
+#else
+#define L0_HAS_AUTO_SPLIT 0
+#endif
+
 #if __has_include(<l0/exec_handles.h>)
 #include <l0/exec_handles.h>
 #define L0_HAS_HANDLES 1
@@ -142,6 +149,7 @@ struct Compiler {
         if (sv == "f64")     return ValueType::F64;
         if (sv == "in_rec")  return ValueType::InRec;
         if (sv == "out_rec") return ValueType::OutRec;
+        if (sv == "lut2d")   return ValueType::Lut2D;
 #if L0_HAS_HANDLES
         if (sv == "spsc_rx")    return ValueType::SpscRx;
         if (sv == "spsc_tx")    return ValueType::SpscTx;
@@ -250,37 +258,18 @@ struct Compiler {
             ir.hot_reg_count = static_cast<uint16_t>(ir.reg_count);
             ir.fallback_pc = static_cast<uint16_t>(ir.inst_count);
         }
-        compute_auto_split();
+#if L0_HAS_AUTO_SPLIT
+        compute_auto_split(ir);
+#endif
+        compute_lut_liveness();
         return ir;
     }
 
-    /// Consteval min-cut liveness analyzer for automatic 2-stage SimdF64 -> SimdF32 pipelines.
-    consteval void compute_auto_split() {
+    /// Consteval liveness analyzer for 2-stage software-pipelined 2D LUT lookups.
+    consteval void compute_lut_liveness() {
+        if (!ir.has_lut2d) return;
         const std::size_t hot_end = ir.has_fallback ? ir.fallback_pc : ir.inst_count;
-        std::size_t last_expm1 = hot_end;
-        for (std::size_t pc = 0; pc < hot_end; ++pc) {
-            if (ir.insts[pc].op == Op::FastExpm1) last_expm1 = pc;
-        }
-        if (last_expm1 == hot_end) return;
-
-        std::size_t first_heavy = hot_end;
-        for (std::size_t pc = last_expm1 + 1; pc < hot_end; ++pc) {
-            if (ir.insts[pc].op == Op::FastLog || ir.insts[pc].op == Op::FastNormCdf) {
-                first_heavy = pc;
-                break;
-            }
-        }
-        if (first_heavy == hot_end) return;
-
-        std::array<bool, kMaxRegs> is_mask{};
-        for (std::size_t pc = 0; pc < hot_end; ++pc) {
-            const Op op = ir.insts[pc].op;
-            if (op == Op::Eq || op == Op::Ne || op == Op::Lt || op == Op::Le ||
-                op == Op::Gt || op == Op::Ge || op == Op::BitOr || op == Op::BitAnd || op == Op::LogNot) {
-                is_mask[ir.insts[pc].dst] = true;
-            }
-        }
-
+        const std::size_t split = ir.lut_pc;
         std::array<std::size_t, kMaxRegs> def_pc{};
         std::array<std::size_t, kMaxRegs> last_use{};
         std::array<bool, kMaxRegs> is_def{};
@@ -296,54 +285,32 @@ struct Compiler {
                 if (is_def[r] && pc + 1 > last_use[r]) last_use[r] = pc + 1;
             };
             switch (ins.op) {
-                case Op::Nop:
-                case Op::LoadImm:
-                    break;
+                case Op::Nop: case Op::LoadImm: break;
                 case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
                 case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
                 case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
-                case Op::FastRsqrt:
-                case Op::ToF64: case Op::ToU64: case Op::Ret:
-                    mark_use(ins.src1);
-                    break;
+                case Op::FastRsqrt: case Op::FastExpSmall: case Op::ToF64: case Op::ToU64: case Op::Ret:
+                    mark_use(ins.src1); break;
                 case Op::Select:
-                    mark_use(ins.src1); mark_use(ins.src2); mark_use(ins.src3);
+                    mark_use(ins.src1); mark_use(ins.src2); mark_use(ins.src3); break;
+                case Op::Lut2DEval:
+                    mark_use(ins.src1); mark_use(ins.src2);
+                    if (!is_def[ins.src3]) { def_pc[ins.src3] = pc + 1; is_def[ins.src3] = true; }
                     break;
                 default:
-                    mark_use(ins.src1); mark_use(ins.src2);
-                    break;
+                    mark_use(ins.src1); mark_use(ins.src2); break;
             }
             if (ins.op != Op::Nop && ins.op != Op::Ret && !is_def[ins.dst]) {
-                def_pc[ins.dst] = pc + 1;
-                is_def[ins.dst] = true;
+                def_pc[ins.dst] = pc + 1; is_def[ins.dst] = true;
             }
         }
-        for (std::size_t i = 0; i < ir.out_field_count; ++i) {
-            last_use[ir.out_fields[i].reg] = hot_end + 1;
-        }
+        for (std::size_t i = 0; i < ir.out_field_count; ++i) last_use[ir.out_fields[i].reg] = hot_end + 1;
         if (ir.has_guard) last_use[ir.guard_reg] = hot_end + 1;
-
-        std::size_t best_pc = first_heavy;
-        std::size_t best_live = kMaxRegs;
-        for (std::size_t pc = last_expm1 + 1; pc <= first_heavy; ++pc) {
-            std::size_t live = 0;
-            for (std::size_t r = 0; r < ir.reg_count; ++r) {
-                if (is_def[r] && def_pc[r] <= pc && last_use[r] > pc) ++live;
-            }
-            if (live <= best_live) {
-                best_live = live;
-                best_pc = pc;
-            }
-        }
-        if (best_live > ir.live_split_regs.size()) return;
-
-        ir.split_pc = static_cast<uint16_t>(best_pc);
-        ir.live_split_count = 0;
+        ir.live_lut_count = 0;
         for (std::size_t r = 0; r < ir.reg_count; ++r) {
-            if (is_def[r] && def_pc[r] <= best_pc && last_use[r] > best_pc) {
-                ir.live_split_regs[ir.live_split_count] = static_cast<uint16_t>(r);
-                ir.live_split_is_mask[ir.live_split_count] = is_mask[r];
-                ++ir.live_split_count;
+            if (is_def[r] && def_pc[r] <= split && last_use[r] > split + 1) {
+                if (ir.live_lut_count >= ir.live_lut_regs.size()) throw "l0::Compiler: too many live regs across lut.eval";
+                ir.live_lut_regs[ir.live_lut_count++] = static_cast<uint16_t>(r);
             }
         }
     }
@@ -409,6 +376,48 @@ struct Compiler {
                         throw "l0::Compiler: unknown fallback builtin or arity mismatch";
                     }
                     return;
+                }
+                if (!in_fallback) {
+                    const auto saved_lex = lex;
+                    const auto saved_cur = cur;
+                    advance(); // ','
+                    if (cur.kind == TokKind::Ident) {
+                        const FixedName<32> ok_name(cur.text);
+                        advance();
+                        if (cur.kind == TokKind::Assign) {
+                            advance();
+                            if (cur.kind == TokKind::Ident) {
+                                const int hidx = find_var(cur.text);
+                                if (hidx >= 0 && vars[hidx].type == ValueType::Lut2D) {
+                                    if (ir.has_lut2d) throw "l0::Compiler: at most one lut.eval per kernel";
+                                    advance();
+                                    expect(TokKind::Dot, "l0::Compiler: expected '.' after lut2d handle");
+                                    if (cur.kind != TokKind::Ident || cur.text != "eval") throw "l0::Compiler: expected lut.eval(u, v)";
+                                    advance();
+                                    expect(TokKind::LParen, "l0::Compiler: expected '(' after lut.eval");
+                                    const ExprVal u = parse_expr();
+                                    expect(TokKind::Comma, "l0::Compiler: expected ',' between lut.eval args");
+                                    const ExprVal v = parse_expr();
+                                    expect(TokKind::RParen, "l0::Compiler: expected ')' after lut.eval args");
+                                    expect(TokKind::Semi, "l0::Compiler: expected ';' after lut.eval");
+                                    const uint16_t val_reg = alloc_reg();
+                                    const uint16_t ok_reg  = alloc_reg();
+                                    ir.has_lut2d   = true;
+                                    ir.lut_pc      = static_cast<uint16_t>(ir.inst_count);
+                                    ir.lut_u_reg   = u.reg;
+                                    ir.lut_v_reg   = v.reg;
+                                    ir.lut_val_reg = val_reg;
+                                    ir.lut_ok_reg  = ok_reg;
+                                    emit(Inst{Op::Lut2DEval, ValueType::F64, val_reg, u.reg, v.reg, ok_reg, 0, {}});
+                                    push_var(VarEntry{vname, val_reg, ValueType::F64, false, false, 0});
+                                    push_var(VarEntry{ok_name, ok_reg, ValueType::Bool, false, false, 0});
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    lex = saved_lex;
+                    cur = saved_cur;
                 }
 #if L0_HAS_HANDLES
                 parse_multi_let_handle_ext(*this, vname);
@@ -1023,18 +1032,19 @@ struct Compiler {
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
                     name == "fast_sin" || name == "fast_cos" ||
                     name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
-                    name == "fast_rsqrt") {
+                    name == "fast_rsqrt" || name == "fast_exp_small") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
-                    if (name == "fast_log")      op = Op::FastLog;
-                    if (name == "fast_sqrt")     op = Op::FastSqrt;
-                    if (name == "fast_sin")      op = Op::FastSin;
-                    if (name == "fast_cos")      op = Op::FastCos;
-                    if (name == "fast_norm_cdf") op = Op::FastNormCdf;
-                    if (name == "fast_expm1")    op = Op::FastExpm1;
-                    if (name == "fast_rcp")      op = Op::FastRcp;
-                    if (name == "fast_rsqrt")    op = Op::FastRsqrt;
+                    if (name == "fast_log")       op = Op::FastLog;
+                    if (name == "fast_sqrt")      op = Op::FastSqrt;
+                    if (name == "fast_sin")       op = Op::FastSin;
+                    if (name == "fast_cos")       op = Op::FastCos;
+                    if (name == "fast_norm_cdf")  op = Op::FastNormCdf;
+                    if (name == "fast_expm1")     op = Op::FastExpm1;
+                    if (name == "fast_rcp")       op = Op::FastRcp;
+                    if (name == "fast_rsqrt")     op = Op::FastRsqrt;
+                    if (name == "fast_exp_small") op = Op::FastExpSmall;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
@@ -1208,6 +1218,7 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_log(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastSqrt) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
+#if L0_HAS_QUANT_EXTRA
     } else if constexpr (I.op == Op::FastSin) {
         double s = 0.0, c = 0.0; l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
         r[I.dst] = std::bit_cast<uint64_t>(s);
@@ -1218,10 +1229,13 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_norm_cdf(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastExpm1) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_expm1(std::bit_cast<double>(r[I.src1])));
+#endif
     } else if constexpr (I.op == Op::FastRcp) {
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / std::bit_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::FastRsqrt) {
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastExpSmall) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_exp(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::ToF64) {
         r[I.dst] = std::bit_cast<uint64_t>(static_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::ToU64) {
@@ -1330,10 +1344,13 @@ consteval auto extract_fallback_insts() noexcept {
             case Op::FastExp:     setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
             case Op::FastLog:     setf(ins.dst, l0::quant::fast_log(f64(ins.src1))); break;
             case Op::FastSqrt:    setf(ins.dst, l0::quant::fast_sqrt(f64(ins.src1))); break;
+#if L0_HAS_QUANT_EXTRA
             case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
             case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
+#endif
             case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
-            case Op::FastRsqrt:   setf(ins.dst, 1.0 / l0::quant::fast_sqrt(f64(ins.src1))); break;
+            case Op::FastRsqrt:    setf(ins.dst, 1.0 / l0::quant::fast_sqrt(f64(ins.src1))); break;
+            case Op::FastExpSmall: setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
             case Op::JumpIfZero:  if (r[ins.src1] == 0) off = static_cast<std::size_t>(ins.imm) - base_pc; break;
             case Op::Jump:        off = static_cast<std::size_t>(ins.imm) - base_pc; break;
 #if L0_HAS_QUANT_MC

@@ -42,6 +42,7 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 fexpm1(SimdF64 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 frcp(SimdF64 a) noexcept { return {_mm256_div_pd(_mm256_set1_pd(1.0), a.v)}; }
     [[gnu::always_inline]] static SimdF64 frsqrt(SimdF64 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fexp_small(SimdF64 a) noexcept { return {l0::quant::fast_exp_small_v(a.v)}; }
 };
 } // namespace detail
 

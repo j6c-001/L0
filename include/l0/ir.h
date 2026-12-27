@@ -31,13 +31,15 @@ enum class ValueType : uint8_t {
     SeqLockTx,
     Map,
     InRec,
-    OutRec
+    OutRec,
+    Lut2D
 };
 
 [[nodiscard]] constexpr bool is_handle_type(ValueType t) noexcept {
     return t == ValueType::SpscRx || t == ValueType::SpscTx ||
            t == ValueType::SeqLockRx || t == ValueType::SeqLockTx ||
-           t == ValueType::Map || t == ValueType::InRec || t == ValueType::OutRec;
+           t == ValueType::Map || t == ValueType::InRec ||
+           t == ValueType::OutRec || t == ValueType::Lut2D;
 }
 
 [[nodiscard]] constexpr bool is_signed_type(ValueType t) noexcept {
@@ -87,6 +89,8 @@ enum class Op : uint8_t {
     FastExpm1,
     FastRcp,
     FastRsqrt,
+    FastExpSmall,
+    Lut2DEval,
     ToF64,
     ToU64,
     BitExtract,
@@ -194,6 +198,16 @@ struct CompiledIR {
     uint8_t  live_split_count = 0;
     std::array<uint16_t, 24> live_split_regs{};
     std::array<bool, 24>     live_split_is_mask{};
+
+    // Auto-detected 2D LUT software-pipeline metadata (splits at lut.eval(u, v))
+    bool     has_lut2d = false;
+    uint16_t lut_pc = 0;
+    uint16_t lut_u_reg = 0;
+    uint16_t lut_v_reg = 0;
+    uint16_t lut_val_reg = 0;
+    uint16_t lut_ok_reg = 0;
+    uint8_t  live_lut_count = 0;
+    std::array<uint16_t, 16> live_lut_regs{};
 
     // Compile-time named record field bindings (for in_rec / out_rec kernels)
     std::size_t in_field_count = 0;

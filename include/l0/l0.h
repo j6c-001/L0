@@ -18,6 +18,7 @@
 #include <l0/bytes.h>
 #include <l0/cal.h>
 #include <l0/lockfree.h>
+#include <l0/lut2d.h>
 #include <l0/map.h>
 #include <l0/quant.h>
 #include <l0/thread.h>

@@ -30,6 +30,7 @@ namespace l0 {
         case ValueType::Map:       return "map";
         case ValueType::InRec:     return "in_rec";
         case ValueType::OutRec:    return "out_rec";
+        case ValueType::Lut2D:     return "lut2d";
     }
     return "?";
 }
@@ -74,6 +75,8 @@ namespace l0 {
         case Op::FastExpm1:    return "FAST_EXPM1";
         case Op::FastRcp:      return "FAST_RCP";
         case Op::FastRsqrt:    return "FAST_RSQRT";
+        case Op::FastExpSmall: return "FAST_EXP_SM";
+        case Op::Lut2DEval:    return "LUT2D_EVAL";
         case Op::ToF64:        return "TO_F64";
         case Op::ToU64:        return "TO_U64";
         case Op::BitExtract:   return "BEXTR";
