@@ -89,6 +89,7 @@ enum class Op : uint8_t {
     FastExpm1,
     FastRcp,
     FastRsqrt,
+    FastQroot,
     FastExpSmall,
     Lut2DEval,
     ToF64,
@@ -208,6 +209,7 @@ struct CompiledIR {
     uint16_t lut_ok_reg = 0;
     uint8_t  live_lut_count = 0;
     std::array<uint16_t, 16> live_lut_regs{};
+    std::array<bool, 16>     live_lut_is_mask{};
 
     // Compile-time named record field bindings (for in_rec / out_rec kernels)
     std::size_t in_field_count = 0;

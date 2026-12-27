@@ -273,6 +273,7 @@ struct Compiler {
         std::array<std::size_t, kMaxRegs> def_pc{};
         std::array<std::size_t, kMaxRegs> last_use{};
         std::array<bool, kMaxRegs> is_def{};
+        std::array<bool, kMaxRegs> is_mask{};
         for (std::size_t i = 0; i < ir.uniform_param_count; ++i) {
             def_pc[ir.uniform_param_regs[i]] = 0; is_def[ir.uniform_param_regs[i]] = true;
         }
@@ -281,6 +282,11 @@ struct Compiler {
         }
         for (std::size_t pc = 0; pc < hot_end; ++pc) {
             const Inst& ins = ir.insts[pc];
+            if (ins.op == Op::Eq || ins.op == Op::Ne || ins.op == Op::Lt || ins.op == Op::Le ||
+                ins.op == Op::Gt || ins.op == Op::Ge || ins.op == Op::BitOr || ins.op == Op::BitAnd ||
+                ins.op == Op::BitXor || ins.op == Op::LogNot) {
+                is_mask[ins.dst] = true;
+            }
             auto mark_use = [&](uint16_t r) {
                 if (is_def[r] && pc + 1 > last_use[r]) last_use[r] = pc + 1;
             };
@@ -289,7 +295,7 @@ struct Compiler {
                 case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
                 case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
                 case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
-                case Op::FastRsqrt: case Op::FastExpSmall: case Op::ToF64: case Op::ToU64: case Op::Ret:
+                case Op::FastRsqrt: case Op::FastQroot: case Op::FastExpSmall: case Op::ToF64: case Op::ToU64: case Op::Ret:
                     mark_use(ins.src1); break;
                 case Op::Select:
                     mark_use(ins.src1); mark_use(ins.src2); mark_use(ins.src3); break;
@@ -310,7 +316,9 @@ struct Compiler {
         for (std::size_t r = 0; r < ir.reg_count; ++r) {
             if (is_def[r] && def_pc[r] <= split && last_use[r] > split + 1) {
                 if (ir.live_lut_count >= ir.live_lut_regs.size()) throw "l0::Compiler: too many live regs across lut.eval";
-                ir.live_lut_regs[ir.live_lut_count++] = static_cast<uint16_t>(r);
+                ir.live_lut_regs[ir.live_lut_count] = static_cast<uint16_t>(r);
+                ir.live_lut_is_mask[ir.live_lut_count] = is_mask[r];
+                ++ir.live_lut_count;
             }
         }
     }
@@ -1032,7 +1040,7 @@ struct Compiler {
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
                     name == "fast_sin" || name == "fast_cos" ||
                     name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
-                    name == "fast_rsqrt" || name == "fast_exp_small") {
+                    name == "fast_rsqrt" || name == "fast_qroot" || name == "fast_exp_small") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
@@ -1044,6 +1052,7 @@ struct Compiler {
                     if (name == "fast_expm1")     op = Op::FastExpm1;
                     if (name == "fast_rcp")       op = Op::FastRcp;
                     if (name == "fast_rsqrt")     op = Op::FastRsqrt;
+                    if (name == "fast_qroot")     op = Op::FastQroot;
                     if (name == "fast_exp_small") op = Op::FastExpSmall;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
@@ -1234,6 +1243,8 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / std::bit_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::FastRsqrt) {
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastQroot) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_sqrt(l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1]))));
     } else if constexpr (I.op == Op::FastExpSmall) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_exp(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::ToF64) {
@@ -1350,6 +1361,7 @@ consteval auto extract_fallback_insts() noexcept {
 #endif
             case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
             case Op::FastRsqrt:    setf(ins.dst, 1.0 / l0::quant::fast_sqrt(f64(ins.src1))); break;
+            case Op::FastQroot:    setf(ins.dst, l0::quant::fast_sqrt(l0::quant::fast_sqrt(f64(ins.src1)))); break;
             case Op::FastExpSmall: setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
             case Op::JumpIfZero:  if (r[ins.src1] == 0) off = static_cast<std::size_t>(ins.imm) - base_pc; break;
             case Op::Jump:        off = static_cast<std::size_t>(ins.imm) - base_pc; break;

@@ -90,14 +90,18 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::flog(r[I.src1]);
     } else if constexpr (I.op == Op::FastSqrt) {
         r[I.dst] = Ops::fsqrt(r[I.src1]);
+#if L0_HAS_QUANT_F64_EXTRA || L0_HAS_QUANT_F32
     } else if constexpr (I.op == Op::FastNormCdf) {
         r[I.dst] = Ops::fncdf(r[I.src1]);
     } else if constexpr (I.op == Op::FastExpm1) {
         r[I.dst] = Ops::fexpm1(r[I.src1]);
+#endif
     } else if constexpr (I.op == Op::FastRcp) {
         r[I.dst] = Ops::frcp(r[I.src1]);
     } else if constexpr (I.op == Op::FastRsqrt) {
         r[I.dst] = Ops::frsqrt(r[I.src1]);
+    } else if constexpr (I.op == Op::FastQroot) {
+        r[I.dst] = Ops::fqroot(r[I.src1]);
     } else if constexpr (I.op == Op::FastExpSmall) {
         r[I.dst] = Ops::fexp_small(r[I.src1]);
     }

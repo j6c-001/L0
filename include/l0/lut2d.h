@@ -36,13 +36,12 @@ public:
 
 #if defined(__AVX2__)
     struct PrefetchState {
-        __m128 x_vec;
-        __m128 y_vec;
+        __m256 xy_vec; // lo128 = x_vec, hi128 = y_vec (1 YMM instead of 2 XMMs)
         const Cell* p0;
         const Cell* p1;
         const Cell* p2;
         const Cell* p3;
-        __m256d in_bounds;
+        int oob_mask;
     };
 #endif
 
@@ -185,8 +184,8 @@ public:
         __builtin_prefetch(p0, 0, 3); __builtin_prefetch(p1, 0, 3);
         __builtin_prefetch(p2, 0, 3); __builtin_prefetch(p3, 0, 3);
 
-        const __m256d all1 = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
-        return {_mm256_cvtpd_ps(x), _mm256_cvtpd_ps(y), p0, p1, p2, p3, _mm256_andnot_pd(oob, all1)};
+        const __m256 xy = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(x)), _mm256_cvtpd_ps(y), 1);
+        return {xy, p0, p1, p2, p3, _mm256_movemask_pd(oob)};
     }
 
     [[gnu::always_inline]] void eval(const PrefetchState& st, SimdF64& out_val, SimdF64& out_ok) const noexcept {
@@ -194,10 +193,12 @@ public:
         const Cell& c2 = *st.p2; const Cell& c3 = *st.p3;
 
         const __m128 c00_hi_f = _mm_set_ps(c3.r0[0], c2.r0[0], c1.r0[0], c0.r0[0]);
-        const __m128 x0 = _mm_shuffle_ps(st.x_vec, st.x_vec, _MM_SHUFFLE(0, 0, 0, 0));
-        const __m128 x1 = _mm_shuffle_ps(st.x_vec, st.x_vec, _MM_SHUFFLE(1, 1, 1, 1));
-        const __m128 x2 = _mm_shuffle_ps(st.x_vec, st.x_vec, _MM_SHUFFLE(2, 2, 2, 2));
-        const __m128 x3 = _mm_shuffle_ps(st.x_vec, st.x_vec, _MM_SHUFFLE(3, 3, 3, 3));
+        const __m128 xv = _mm256_castps256_ps128(st.xy_vec);
+        const __m128 y1 = _mm256_extractf128_ps(st.xy_vec, 1);
+        const __m128 x0 = _mm_shuffle_ps(xv, xv, _MM_SHUFFLE(0, 0, 0, 0));
+        const __m128 x1 = _mm_shuffle_ps(xv, xv, _MM_SHUFFLE(1, 1, 1, 1));
+        const __m128 x2 = _mm_shuffle_ps(xv, xv, _MM_SHUFFLE(2, 2, 2, 2));
+        const __m128 x3 = _mm_shuffle_ps(xv, xv, _MM_SHUFFLE(3, 3, 3, 3));
 
         __m128 p0 = eval_cell_x_f32(c0, x0);
         __m128 p1 = eval_cell_x_f32(c1, x1);
@@ -205,7 +206,6 @@ public:
         __m128 p3 = eval_cell_x_f32(c3, x3);
         _MM_TRANSPOSE4_PS(p0, p1, p2, p3);
 
-        const __m128 y1 = st.y_vec;
         const __m128 y2 = _mm_mul_ps(y1, y1);
         const __m128 delta_f = _mm_fmadd_ps(y2, _mm_fmadd_ps(y1, p3, p2), _mm_fmadd_ps(y1, p1, p0));
 
@@ -214,7 +214,9 @@ public:
         const __m256d delta  = _mm256_cvtps_pd(delta_f);
 
         out_val = {_mm256_add_pd(_mm256_add_pd(c00_hi, c00_lo), delta)};
-        out_ok  = {_mm256_and_pd(st.in_bounds, _mm256_cmp_pd(c00_hi, _mm256_setzero_pd(), _CMP_GE_OQ))};
+        const int ok_bits = (~(st.oob_mask | _mm_movemask_ps(c00_hi_f))) & 0xF;
+        const __m256i bit = _mm256_setr_epi64x(1, 2, 4, 8);
+        out_ok  = {_mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(_mm256_set1_epi64x(ok_bits), bit), bit))};
     }
 #endif
 

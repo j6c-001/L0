@@ -200,14 +200,17 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
     }
 }
 
-/// Auto-pipelined 3-stage software-pipelined contiguous SIMD batch driver for `lut2d` kernels.
-/// Keeps 2 blocks in flight so L3->L1d cell prefetches hide memory latency (~250 cycles).
+/// Auto-pipelined L1d-chunked 2-pass contiguous SIMD batch driver for `lut2d` kernels.
+/// Separates Stage 1 (prep + prefetch) and Stage 2 (LUT eval + finish) over 8-block L1d chunks
+/// so each stage gets all 16 YMM registers (zero spills) while prefetches land in L1d.
 template <typename VecT, CompiledIR IR, typename InT, typename OutT, typename LutT, typename... Uniforms>
 requires (IR.has_lut2d && sizeof...(Uniforms) == IR.uniform_param_count)
 [[gnu::always_inline]] inline void run_contiguous(
     const Program<IR>&, const InT* __restrict in_arr, OutT* __restrict out_arr,
     int n, const LutT& lut, Uniforms... uniforms) noexcept {
     constexpr int kLanes = static_cast<int>(detail::SimdOps<VecT>::kLanes);
+    constexpr int kChunkBlocks = 8;
+    constexpr int kChunk = kChunkBlocks * kLanes;
     constexpr std::size_t kHotRegs = IR.hot_reg_count > 0 ? IR.hot_reg_count : (IR.reg_count > 0 ? IR.reg_count : 1);
     constexpr std::size_t kStart   = IR.has_batch_guard ? IR.batch_guard_end_pc : 0;
     constexpr std::size_t kHotEnd  = IR.has_fallback ? IR.fallback_pc : IR.inst_count;
@@ -215,58 +218,49 @@ requires (IR.has_lut2d && sizeof...(Uniforms) == IR.uniform_param_count)
     constexpr std::size_t kS2Start = IR.lut_pc + 1;
     constexpr std::size_t kS2Len   = kHotEnd - kS2Start;
 
-    struct PipeBlock {
+    struct alignas(32) PipeBlock {
         std::array<VecT, IR.live_lut_count> live;
         typename LutT::PrefetchState lut_st;
     };
+    alignas(64) PipeBlock buf[kChunkBlocks];
 
-    auto stage1 = [&] [[gnu::always_inline]] (int base) noexcept -> PipeBlock {
-        std::array<VecT, kHotRegs> vregs;
-        StructLayout<InT>::template gather_contig<VecT, IR>(in_arr + base, vregs);
-        std::size_t u = 0;
-        ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<VecT>::set1(static_cast<double>(uniforms))), ...);
-        detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kS1Len>{});
-        PipeBlock blk;
-        blk.lut_st = lut.prep_and_prefetch(vregs[IR.lut_u_reg], vregs[IR.lut_v_reg]);
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            ((blk.live[Is] = vregs[IR.live_lut_regs[Is]]), ...);
-        }(std::make_index_sequence<IR.live_lut_count>{});
-        return blk;
-    };
-
-    auto stage2 = [&] [[gnu::always_inline]] (const PipeBlock& blk, int base) noexcept {
-        std::array<VecT, kHotRegs> vregs;
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            ((vregs[IR.live_lut_regs[Is]] = blk.live[Is]), ...);
-        }(std::make_index_sequence<IR.live_lut_count>{});
-        lut.eval(blk.lut_st, vregs[IR.lut_val_reg], vregs[IR.lut_ok_reg]);
-        detail::run_straight_line_simd_range<IR, kS2Start>(vregs, std::make_index_sequence<kS2Len>{});
-        StructLayout<OutT>::template scatter_contig<VecT, IR>(out_arr + base, vregs);
-        if constexpr (IR.has_guard) {
-            const int bad_mask = detail::SimdOps<VecT>::movemask(vregs[IR.guard_reg]);
-            if (__builtin_expect(bad_mask != 0, 0)) {
-                dispatch_internal_fallback_contig<IR>(in_arr, out_arr, base, bad_mask, uniforms...);
+    auto run_chunk = [&] [[gnu::always_inline]] (int base, int blocks) noexcept {
+        for (int b = 0; b < blocks; ++b) {
+            std::array<VecT, kHotRegs> vregs;
+            StructLayout<InT>::template gather_contig<VecT, IR>(in_arr + base + b * kLanes, vregs);
+            std::size_t u = 0;
+            ((vregs[IR.uniform_param_regs[u++]] = detail::SimdOps<VecT>::set1(static_cast<double>(uniforms))), ...);
+            detail::run_straight_line_simd_range<IR, kStart>(vregs, std::make_index_sequence<kS1Len>{});
+            buf[b].lut_st = lut.prep_and_prefetch(vregs[IR.lut_u_reg], vregs[IR.lut_v_reg]);
+            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                ((buf[b].live[Is] = vregs[IR.live_lut_regs[Is]]), ...);
+            }(std::make_index_sequence<IR.live_lut_count>{});
+        }
+        for (int b = 0; b < blocks; ++b) {
+            std::array<VecT, kHotRegs> vregs;
+            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                ((vregs[IR.live_lut_regs[Is]] = buf[b].live[Is]), ...);
+            }(std::make_index_sequence<IR.live_lut_count>{});
+            lut.eval(buf[b].lut_st, vregs[IR.lut_val_reg], vregs[IR.lut_ok_reg]);
+            detail::run_straight_line_simd_range<IR, kS2Start>(vregs, std::make_index_sequence<kS2Len>{});
+            StructLayout<OutT>::template scatter_contig<VecT, IR>(out_arr + base + b * kLanes, vregs);
+            if constexpr (IR.has_guard) {
+                const int bad_mask = detail::SimdOps<VecT>::movemask(vregs[IR.guard_reg]);
+                if (__builtin_expect(bad_mask != 0, 0)) {
+                    dispatch_internal_fallback_contig<IR>(in_arr, out_arr, base + b * kLanes, bad_mask, uniforms...);
+                }
             }
         }
     };
 
     int i = 0;
-    if (n >= 2 * kLanes) {
-        PipeBlock b0 = stage1(0);
-        PipeBlock b1 = stage1(kLanes);
-        for (; i + 3 * kLanes <= n; i += kLanes) {
-            const PipeBlock next = stage1(i + 2 * kLanes);
-            stage2(b0, i);
-            b0 = b1;
-            b1 = next;
-        }
-        stage2(b0, i);
-        stage2(b1, i + kLanes);
-        i += 2 * kLanes;
-    } else if (n >= kLanes) {
-        const PipeBlock b0 = stage1(0);
-        stage2(b0, 0);
-        i = kLanes;
+    for (; i + kChunk <= n; i += kChunk) {
+        run_chunk(i, kChunkBlocks);
+    }
+    const int rem_blocks = (n - i) / kLanes;
+    if (rem_blocks > 0) {
+        run_chunk(i, rem_blocks);
+        i += rem_blocks * kLanes;
     }
     for (; i < n; ++i) {
         invoke_internal_fallback<IR>(in_arr, out_arr, i, uniforms...);

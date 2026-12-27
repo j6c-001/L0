@@ -38,10 +38,13 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 fexp(SimdF64 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 flog(SimdF64 a) noexcept { return {l0::quant::fast_log_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fsqrt(SimdF64 a) noexcept { return {l0::quant::fast_sqrt_v(a.v)}; }
+#if L0_HAS_QUANT_F64_EXTRA
     [[gnu::always_inline]] static SimdF64 fncdf(SimdF64 a) noexcept { return {l0::quant::fast_norm_cdf_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fexpm1(SimdF64 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
+#endif
     [[gnu::always_inline]] static SimdF64 frcp(SimdF64 a) noexcept { return {_mm256_div_pd(_mm256_set1_pd(1.0), a.v)}; }
     [[gnu::always_inline]] static SimdF64 frsqrt(SimdF64 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fqroot(SimdF64 a) noexcept { return {_mm256_sqrt_pd(_mm256_sqrt_pd(a.v))}; }
     [[gnu::always_inline]] static SimdF64 fexp_small(SimdF64 a) noexcept { return {l0::quant::fast_exp_small_v(a.v)}; }
 };
 } // namespace detail

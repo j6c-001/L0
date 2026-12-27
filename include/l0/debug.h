@@ -75,6 +75,7 @@ namespace l0 {
         case Op::FastExpm1:    return "FAST_EXPM1";
         case Op::FastRcp:      return "FAST_RCP";
         case Op::FastRsqrt:    return "FAST_RSQRT";
+        case Op::FastQroot:    return "FAST_QROOT";
         case Op::FastExpSmall: return "FAST_EXP_SM";
         case Op::Lut2DEval:    return "LUT2D_EVAL";
         case Op::ToF64:        return "TO_F64";

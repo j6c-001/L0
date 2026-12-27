@@ -39,6 +39,7 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fexpm1(SimdF32 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l0::quant::fast_rcp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 frsqrt(SimdF32 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l0::quant::fast_sqrt_v(l0::quant::fast_sqrt_v(a.v))}; }
     [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
 };
 
