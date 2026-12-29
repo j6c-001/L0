@@ -56,6 +56,7 @@ inline constexpr std::string_view kIndexHtml = R"L0_STUDIO_HTML(<!DOCTYPE html>
   .tab.active { background:#172538; color:var(--accent); border-color:#1e3a5f; font-weight:600; }
   .tab-body { flex:1; min-height:0; overflow:auto; padding:12px; background:var(--bg); display:none; }
   .tab-body.active { display:block; }
+  #tab-eval.active { display:flex; flex-direction:column; }
   pre.out { margin:0; font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre; color:#dbeafe; }
 
   .kw { color:#f472b6; } .ty { color:#38bdf8; } .num { color:#fbbf24; } .cmt { color:#64748b; }
@@ -135,8 +136,8 @@ inline constexpr std::string_view kIndexHtml = R"L0_STUDIO_HTML(<!DOCTYPE html>
           <input id="plotMax" class="small" style="width:68px" value="1.0">
           <label style="margin-left:auto;font-size:12px;color:var(--muted)"><input id="wantTrace" type="checkbox"> IR Trace</label>
         </div>
-        <canvas id="plotCanvas" class="plot" width="640" height="180"></canvas>
-        <pre id="traceOut" class="out" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--border);padding:8px;border-radius:6px"></pre>
+        <canvas id="plotCanvas" class="plot" width="640" height="180" style="flex-shrink:0"></canvas>
+        <pre id="traceOut" class="out" style="display:none;flex:1;min-height:140px;overflow:auto;border:1px solid var(--border);padding:8px;border-radius:6px"></pre>
       </div>
     </section>
   </div>
