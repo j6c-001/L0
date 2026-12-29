@@ -30,7 +30,7 @@ struct CompileError {
 struct RuntimeResult {
     ValueType ret_type = ValueType::U64;
     uint8_t ret_count = 1;
-    std::array<uint64_t, 3> vals{};
+    std::array<uint64_t, 4> vals{};
     bool aborted_step_limit = false;
 
     [[nodiscard]] uint64_t as_u64() const noexcept { return vals[0]; }
@@ -301,6 +301,7 @@ struct RuntimeProgram {
         res.vals[0] = r[active_ret_reg];
         if (ir.ret_count >= 2) res.vals[1] = r[ir.ret_reg2];
         if (ir.ret_count >= 3) res.vals[2] = r[ir.ret_reg3];
+        if (ir.ret_count >= 4) res.vals[3] = r[ir.ret_reg4];
         res.aborted_step_limit = aborted;
         return res;
     }

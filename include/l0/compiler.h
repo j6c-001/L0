@@ -58,6 +58,8 @@ struct ExprVal {
     bool is_const = false;
     uint64_t const_val = 0;
     int8_t bf_idx = -1;
+    uint8_t vec_len = 0;
+    std::array<uint16_t, 4> vec_regs{};
 };
 
 struct VarEntry {
@@ -70,6 +72,8 @@ struct VarEntry {
     int8_t bf_idx = -1;
     int8_t param_idx = -1;
     bool committed = false;
+    uint8_t vec_len = 0;
+    std::array<uint16_t, 4> vec_regs{};
 };
 
 struct Compiler {
@@ -227,7 +231,19 @@ struct Compiler {
 
         if (cur.kind == TokKind::Arrow) {
             advance();
-            ir.ret_type = parse_type();
+            if (cur.kind == TokKind::LParen) {
+                advance();
+                ir.ret_type = parse_type();
+                uint8_t n = 1;
+                while (cur.kind == TokKind::Comma) {
+                    advance();
+                    (void)parse_type();
+                    if (++n > 4) throw "l0::Compiler: tuple return supports at most 4 values";
+                }
+                expect(TokKind::RParen, "l0::Compiler: expected ')' after tuple return type");
+            } else {
+                ir.ret_type = parse_type();
+            }
             explicit_ret_type = true;
         } else {
             ir.ret_type = ValueType::U64;
@@ -456,9 +472,9 @@ struct Compiler {
             if (is_mut) {
                 const uint16_t slot = alloc_reg();
                 emit(Inst{Op::Mov, vt, slot, rhs.reg, 0, 0, 0, {}});
-                push_var(VarEntry{vname, slot, vt, true, false, 0, bfi, -1, false});
+                push_var(VarEntry{vname, slot, vt, true, false, 0, bfi, -1, false, rhs.vec_len, rhs.vec_regs});
             } else {
-                push_var(VarEntry{vname, rhs.reg, vt, false, rhs.is_const, rhs.const_val, bfi, -1, false});
+                push_var(VarEntry{vname, rhs.reg, vt, false, rhs.is_const, rhs.const_val, bfi, -1, false, rhs.vec_len, rhs.vec_regs});
             }
             return;
         }
@@ -589,7 +605,28 @@ struct Compiler {
                 emit(Inst{Op::Ret, ValueType::U64, 0, 0, 0, 0, 0, {}});
                 return;
             }
-            const ExprVal rv = parse_expr();
+            bool paren_tuple = false;
+            ExprVal rv{};
+            if (cur.kind == TokKind::LParen) {
+                const Lexer saved_lex = lex;
+                const Token saved_cur = cur;
+                const std::size_t saved_insts = ir.inst_count;
+                const std::size_t saved_regs  = ir.reg_count;
+                advance();
+                const ExprVal first = parse_expr();
+                if (cur.kind == TokKind::Comma) {
+                    paren_tuple = true;
+                    rv = first;
+                } else {
+                    lex = saved_lex;
+                    cur = saved_cur;
+                    ir.inst_count = saved_insts;
+                    ir.reg_count  = saved_regs;
+                }
+            }
+            if (!paren_tuple) {
+                rv = parse_expr();
+            }
             ir.ret_reg = rv.reg;
             ir.ret_count = 1;
             if (cur.kind == TokKind::Comma) {
@@ -602,7 +639,16 @@ struct Compiler {
                     const ExprVal rv3 = parse_expr();
                     ir.ret_reg3 = rv3.reg;
                     ir.ret_count = 3;
+                    if (cur.kind == TokKind::Comma) {
+                        advance();
+                        const ExprVal rv4 = parse_expr();
+                        ir.ret_reg4 = rv4.reg;
+                        ir.ret_count = 4;
+                    }
                 }
+            }
+            if (paren_tuple) {
+                expect(TokKind::RParen, "l0::Compiler: expected ')' after tuple return");
             }
             expect(TokKind::Semi, "l0::Compiler: expected ';' after return expression");
             emit(Inst{Op::Ret, ir.ret_type, rv.reg, rv.reg, 0, 0, 0, {}});
@@ -1129,6 +1175,56 @@ struct Compiler {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after as_bool");
                     return ExprVal{x.reg, ValueType::Bool, x.is_const, x.const_val};
                 }
+                if (name == "vec3") {
+                    const ExprVal x = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in vec3");
+                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in vec3");
+                    const ExprVal z = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after vec3");
+                    return ExprVal{x.reg, ValueType::F64, false, 0, -1, 3, {x.reg, y.reg, z.reg, 0}};
+                }
+                if (name == "vec4") {
+                    const ExprVal x = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in vec4");
+                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in vec4");
+                    const ExprVal z = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in vec4");
+                    const ExprVal w = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after vec4");
+                    return ExprVal{x.reg, ValueType::F64, false, 0, -1, 4, {x.reg, y.reg, z.reg, w.reg}};
+                }
+                if (name == "dot") {
+                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in dot");
+                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after dot");
+                    if (a.vec_len == 0 || a.vec_len != b.vec_len) {
+                        throw "l0::Compiler: dot() requires two vec3 or two vec4 operands";
+                    }
+                    uint16_t acc = alloc_reg();
+                    emit(Inst{Op::Mul, ValueType::F64, acc, a.vec_regs[0], b.vec_regs[0], 0, 0, {}});
+                    for (uint8_t k = 1; k < a.vec_len; ++k) {
+                        const uint16_t prod = alloc_reg();
+                        emit(Inst{Op::Mul, ValueType::F64, prod, a.vec_regs[k], b.vec_regs[k], 0, 0, {}});
+                        const uint16_t sum = alloc_reg();
+                        emit(Inst{Op::Add, ValueType::F64, sum, acc, prod, 0, 0, {}});
+                        acc = sum;
+                    }
+                    return ExprVal{acc, ValueType::F64, false, 0};
+                }
+                if (name == "cross") {
+                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in cross");
+                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after cross");
+                    if (a.vec_len != 3 || b.vec_len != 3) {
+                        throw "l0::Compiler: cross() requires two vec3 operands";
+                    }
+                    auto comp = [&](uint8_t i1, uint8_t i2) -> uint16_t {
+                        const uint16_t p1 = alloc_reg();
+                        const uint16_t p2 = alloc_reg();
+                        const uint16_t d  = alloc_reg();
+                        emit(Inst{Op::Mul, ValueType::F64, p1, a.vec_regs[i1], b.vec_regs[i2], 0, 0, {}});
+                        emit(Inst{Op::Mul, ValueType::F64, p2, a.vec_regs[i2], b.vec_regs[i1], 0, 0, {}});
+                        emit(Inst{Op::Sub, ValueType::F64, d, p1, p2, 0, 0, {}});
+                        return d;
+                    };
+                    const uint16_t rx = comp(1, 2);
+                    const uint16_t ry = comp(2, 0);
+                    const uint16_t rz = comp(0, 1);
+                    return ExprVal{rx, ValueType::F64, false, 0, -1, 3, {rx, ry, rz, 0}};
+                }
                 if (name == "f64") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after f64()");
                     const uint16_t dst = alloc_reg();
@@ -1161,6 +1257,13 @@ struct Compiler {
                 if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected field or method name after '.'";
                 const std::string_view member = cur.text;
                 advance();
+                if (v.vec_len > 0) {
+                    if (member == "x") return ExprVal{v.vec_regs[0], ValueType::F64, false, 0};
+                    if (member == "y") return ExprVal{v.vec_regs[1], ValueType::F64, false, 0};
+                    if (member == "z" && v.vec_len >= 3) return ExprVal{v.vec_regs[2], ValueType::F64, false, 0};
+                    if (member == "w" && v.vec_len >= 4) return ExprVal{v.vec_regs[3], ValueType::F64, false, 0};
+                    throw "l0::Compiler: invalid vector component (expected .x, .y, .z, or .w)";
+                }
                 if (v.type == ValueType::Lut2D) {
                     if (ir.has_lut2d) throw "l0::Compiler: at most one lut.eval per kernel";
                     if (member != "eval") throw "l0::Compiler: expected lut.eval(u, v[, d])";
@@ -1217,7 +1320,7 @@ struct Compiler {
 #endif
             }
 
-            return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx};
+            return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx, v.vec_len, v.vec_regs};
         }
 
         throw "l0::Compiler: unexpected token in expression";
@@ -1572,7 +1675,14 @@ struct Program {
 #else
         detail::run_straight_line_seq<IR>(regs, std::make_index_sequence<IR.inst_count>{});
 #endif
-        if constexpr (IR.ret_count == 3) {
+        if constexpr (IR.ret_count == 4) {
+            return std::tuple<double, double, double, double>{
+                std::bit_cast<double>(regs[IR.ret_reg]),
+                std::bit_cast<double>(regs[IR.ret_reg2]),
+                std::bit_cast<double>(regs[IR.ret_reg3]),
+                std::bit_cast<double>(regs[IR.ret_reg4])
+            };
+        } else if constexpr (IR.ret_count == 3) {
             return std::tuple<double, double, double>{
                 std::bit_cast<double>(regs[IR.ret_reg]),
                 std::bit_cast<double>(regs[IR.ret_reg2]),

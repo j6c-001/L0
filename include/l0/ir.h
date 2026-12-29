@@ -155,7 +155,8 @@ inline constexpr std::size_t kMaxRegs      = 1536;
 inline constexpr std::size_t kMaxInsts     = 1536;
 inline constexpr std::size_t kMaxBitfields = 4;
 inline constexpr std::size_t kMaxBfFields  = 8;
-inline constexpr std::size_t kMaxRecFields = 12;
+inline constexpr std::size_t kMaxRecFields = 24;
+inline constexpr std::size_t kMaxOutFields = 8;
 
 struct RecFieldRef {
     FixedName<24> name{};
@@ -189,6 +190,7 @@ struct CompiledIR {
     uint16_t ret_reg = 0;
     uint16_t ret_reg2 = 0;
     uint16_t ret_reg3 = 0;
+    uint16_t ret_reg4 = 0;
     uint8_t ret_count = 1;
     uint16_t guard_reg = 0;
     bool has_guard = false;
@@ -205,7 +207,7 @@ struct CompiledIR {
     bool has_fallback = false;
     std::size_t hot_in_field_count = 0;
     std::size_t fb_out_field_count = 0;
-    std::array<RecFieldRef, 4> fb_out_fields{};
+    std::array<RecFieldRef, kMaxOutFields> fb_out_fields{};
 
     // Auto-detected 2-stage f64 -> f32 pipeline metadata (computed at consteval via min-cut liveness)
     uint16_t split_pc = 0;
@@ -231,7 +233,7 @@ struct CompiledIR {
     std::size_t in_field_count = 0;
     std::array<RecFieldRef, kMaxRecFields> in_fields{};
     std::size_t out_field_count = 0;
-    std::array<RecFieldRef, 4> out_fields{};
+    std::array<RecFieldRef, kMaxOutFields> out_fields{};
     std::size_t uniform_param_count = 0;
     std::array<uint16_t, kMaxParams> uniform_param_regs{};
 
