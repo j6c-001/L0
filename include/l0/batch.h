@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -450,6 +451,117 @@ requires (IR.has_lut2d && sizeof...(Uniforms) == IR.uniform_param_count)
 }
 
 #endif
+
+/// Named SoA field pointer binding for `l0::run_soa`.
+template <FixedString Name, typename T>
+struct SoaField {
+    static constexpr FixedString name = Name;
+    T* ptr;
+};
+
+template <FixedString Name, typename T>
+[[gnu::always_inline]] constexpr SoaField<Name, const T> soa_in(const T* p) noexcept {
+    return {p};
+}
+
+template <FixedString Name, typename T>
+[[gnu::always_inline]] constexpr SoaField<Name, T> soa_out(T* p) noexcept {
+    return {p};
+}
+
+template <typename... Fields>
+struct SoaBindings {
+    std::tuple<Fields...> fields;
+    constexpr explicit SoaBindings(Fields... fs) noexcept : fields(fs...) {}
+};
+
+template <typename... Fields>
+[[gnu::always_inline]] constexpr SoaBindings<Fields...> soa_fields(Fields... fs) noexcept {
+    return SoaBindings<Fields...>(fs...);
+}
+
+namespace detail {
+
+template <CompiledIR IR, typename... InFields, typename... OutFields, typename... Uniforms>
+[[gnu::always_inline]] inline void run_soa_scalar_elem(
+    int idx,
+    const SoaBindings<InFields...>& ins,
+    const SoaBindings<OutFields...>& outs,
+    Uniforms... uniforms) noexcept {
+    constexpr std::size_t kRegs = IR.reg_count > 0 ? IR.reg_count : 1;
+    std::array<uint64_t, kRegs> sregs{};
+    std::apply([&](const auto&... f) {
+        (([&] {
+            using F = std::decay_t<decltype(f)>;
+            constexpr int r = IR.find_in_field(F::name.view());
+            if constexpr (r >= 0) {
+                sregs[static_cast<std::size_t>(r)] = std::bit_cast<uint64_t>(static_cast<double>(f.ptr[idx]));
+            }
+        }()), ...);
+    }, ins.fields);
+    std::size_t u = 0;
+    ((sregs[IR.uniform_param_regs[u++]] = std::bit_cast<uint64_t>(static_cast<double>(uniforms))), ...);
+    run_straight_line_range<IR, 0>(sregs, std::make_index_sequence<IR.inst_count>{});
+    std::apply([&](const auto&... f) {
+        (([&] {
+            using F = std::decay_t<decltype(f)>;
+            constexpr int r = IR.find_out_field(F::name.view());
+            if constexpr (r >= 0) {
+                using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
+                f.ptr[idx] = static_cast<OutElem>(std::bit_cast<double>(sregs[static_cast<std::size_t>(r)]));
+            }
+        }()), ...);
+    }, outs.fields);
+}
+
+} // namespace detail
+
+/// Generic SoA SIMD batch driver for `in_rec`/`out_rec` kernels.
+/// Executes `kLanes` elements per iteration in `VecT` (8-wide `SimdF32` or 4-wide `SimdF64`)
+/// and handles any trailing elements automatically via scalar execution.
+template <typename VecT, CompiledIR IR, typename... InFields, typename... OutFields, typename... Uniforms>
+requires (sizeof...(Uniforms) == IR.uniform_param_count)
+[[gnu::always_inline]] inline void run_soa(
+    const Program<IR>&, int n,
+    const SoaBindings<InFields...>& ins,
+    const SoaBindings<OutFields...>& outs,
+    Uniforms... uniforms) noexcept {
+    if (n <= 0) return;
+    int i = 0;
+#if defined(__AVX2__)
+    using Ops = detail::SimdOps<VecT>;
+    constexpr int kLanes = static_cast<int>(Ops::kLanes);
+    constexpr std::size_t kHotRegs = IR.hot_reg_count > 0 ? IR.hot_reg_count : (IR.reg_count > 0 ? IR.reg_count : 1);
+    constexpr std::size_t kHotEnd  = IR.has_fallback ? IR.fallback_pc : IR.inst_count;
+    for (; i + kLanes <= n; i += kLanes) {
+        std::array<VecT, kHotRegs> vregs;
+        std::apply([&](const auto&... f) {
+            (([&] {
+                using F = std::decay_t<decltype(f)>;
+                constexpr int r = IR.find_in_field(F::name.view());
+                if constexpr (r >= 0) {
+                    vregs[static_cast<std::size_t>(r)] = Ops::loadu(f.ptr + i);
+                }
+            }()), ...);
+        }, ins.fields);
+        std::size_t u = 0;
+        ((vregs[IR.uniform_param_regs[u++]] = Ops::set1(static_cast<double>(uniforms))), ...);
+        detail::run_straight_line_simd_range<IR, 0>(vregs, std::make_index_sequence<kHotEnd>{});
+        std::apply([&](const auto&... f) {
+            (([&] {
+                using F = std::decay_t<decltype(f)>;
+                constexpr int r = IR.find_out_field(F::name.view());
+                if constexpr (r >= 0) {
+                    Ops::storeu(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
+                }
+            }()), ...);
+        }, outs.fields);
+    }
+#endif
+    for (; i < n; ++i) {
+        detail::run_soa_scalar_elem<IR>(i, ins, outs, uniforms...);
+    }
+}
 
 } // namespace l0
 
