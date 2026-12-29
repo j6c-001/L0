@@ -25,7 +25,9 @@ consteval void compute_auto_split(CompiledIR& ir) {
     for (std::size_t pc = 0; pc < hot_end; ++pc) {
         const Op op = ir.insts[pc].op;
         if (op == Op::Eq || op == Op::Ne || op == Op::Lt || op == Op::Le ||
-            op == Op::Gt || op == Op::Ge || op == Op::BitOr || op == Op::BitAnd || op == Op::LogNot) {
+            op == Op::Gt || op == Op::Ge || op == Op::Nlt || op == Op::Nle ||
+            op == Op::Ngt || op == Op::Nge || op == Op::OutPosRange || op == Op::OutExpRange ||
+            op == Op::BitOr || op == Op::BitAnd || op == Op::BitXor || op == Op::AndNot || op == Op::LogNot) {
             is_mask[ir.insts[pc].dst] = true;
         }
     }
@@ -49,9 +51,10 @@ consteval void compute_auto_split(CompiledIR& ir) {
             case Op::LoadImm:
                 break;
             case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
-            case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
+            case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastErfc: case Op::FastSin:
             case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
-            case Op::FastRsqrt: case Op::FastExpSmall:
+            case Op::FastRsqrt: case Op::FastQroot: case Op::FastExpSmall: case Op::FastExpNegSmall:
+            case Op::OutPosRange: case Op::OutExpRange:
             case Op::ToF64: case Op::ToU64: case Op::Ret:
                 mark_use(ins.src1);
                 break;

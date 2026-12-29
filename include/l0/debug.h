@@ -50,6 +50,7 @@ namespace l0 {
         case Op::BitAnd:       return "AND";
         case Op::BitOr:        return "OR";
         case Op::BitXor:       return "XOR";
+        case Op::AndNot:       return "ANDNOT";
         case Op::Shl:          return "SHL";
         case Op::Shr:          return "SHR";
         case Op::Neg:          return "NEG";
@@ -61,6 +62,12 @@ namespace l0 {
         case Op::Le:           return "LE";
         case Op::Gt:           return "GT";
         case Op::Ge:           return "GE";
+        case Op::Nlt:          return "NLT";
+        case Op::Nle:          return "NLE";
+        case Op::Ngt:          return "NGT";
+        case Op::Nge:          return "NGE";
+        case Op::OutPosRange:  return "OUT_POS_RNG";
+        case Op::OutExpRange:  return "OUT_EXP_RNG";
         case Op::Select:       return "SELECT";
         case Op::Min:          return "MIN";
         case Op::Max:          return "MAX";
@@ -69,6 +76,7 @@ namespace l0 {
         case Op::FastExp:      return "FAST_EXP";
         case Op::FastLog:      return "FAST_LOG";
         case Op::FastSqrt:     return "FAST_SQRT";
+        case Op::FastErfc:     return "FAST_ERFC";
         case Op::FastSin:      return "FAST_SIN";
         case Op::FastCos:      return "FAST_COS";
         case Op::FastNormCdf:  return "FAST_NCDF";
@@ -76,8 +84,9 @@ namespace l0 {
         case Op::FastRcp:      return "FAST_RCP";
         case Op::FastRsqrt:    return "FAST_RSQRT";
         case Op::FastQroot:    return "FAST_QROOT";
-        case Op::FastExpSmall: return "FAST_EXP_SM";
-        case Op::Lut2DEval:    return "LUT2D_EVAL";
+        case Op::FastExpSmall:    return "FAST_EXP_SM";
+        case Op::FastExpNegSmall: return "FAST_EXP_NSM";
+        case Op::Lut2DEval:       return "LUT2D_EVAL";
         case Op::ToF64:        return "TO_F64";
         case Op::ToU64:        return "TO_U64";
         case Op::BitExtract:   return "BEXTR";

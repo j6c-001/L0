@@ -283,8 +283,10 @@ struct Compiler {
         for (std::size_t pc = 0; pc < hot_end; ++pc) {
             const Inst& ins = ir.insts[pc];
             if (ins.op == Op::Eq || ins.op == Op::Ne || ins.op == Op::Lt || ins.op == Op::Le ||
-                ins.op == Op::Gt || ins.op == Op::Ge || ins.op == Op::BitOr || ins.op == Op::BitAnd ||
-                ins.op == Op::BitXor || ins.op == Op::LogNot) {
+                ins.op == Op::Gt || ins.op == Op::Ge || ins.op == Op::Nlt || ins.op == Op::Nle ||
+                ins.op == Op::Ngt || ins.op == Op::Nge || ins.op == Op::OutPosRange ||
+                ins.op == Op::OutExpRange || ins.op == Op::BitOr || ins.op == Op::BitAnd ||
+                ins.op == Op::BitXor || ins.op == Op::AndNot || ins.op == Op::LogNot) {
                 is_mask[ins.dst] = true;
             }
             auto mark_use = [&](uint16_t r) {
@@ -293,15 +295,17 @@ struct Compiler {
             switch (ins.op) {
                 case Op::Nop: case Op::LoadImm: break;
                 case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
-                case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastSin:
+                case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastErfc: case Op::FastSin:
                 case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
-                case Op::FastRsqrt: case Op::FastQroot: case Op::FastExpSmall: case Op::ToF64: case Op::ToU64: case Op::Ret:
+                case Op::FastRsqrt: case Op::FastQroot: case Op::FastExpSmall: case Op::FastExpNegSmall:
+                case Op::OutPosRange: case Op::OutExpRange: case Op::ToF64: case Op::ToU64: case Op::Ret:
                     mark_use(ins.src1); break;
                 case Op::Select:
                     mark_use(ins.src1); mark_use(ins.src2); mark_use(ins.src3); break;
                 case Op::Lut2DEval:
                     mark_use(ins.src1); mark_use(ins.src2);
-                    if (!is_def[ins.src3]) { def_pc[ins.src3] = pc + 1; is_def[ins.src3] = true; }
+                    if (ir.lut_has_denom) mark_use(ins.src3);
+                    if (!ir.lut_auto_guard && !is_def[ins.src3]) { def_pc[ins.src3] = pc + 1; is_def[ins.src3] = true; }
                     break;
                 default:
                     mark_use(ins.src1); mark_use(ins.src2); break;
@@ -311,7 +315,7 @@ struct Compiler {
             }
         }
         for (std::size_t i = 0; i < ir.out_field_count; ++i) last_use[ir.out_fields[i].reg] = hot_end + 1;
-        if (ir.has_guard) last_use[ir.guard_reg] = hot_end + 1;
+        if (ir.has_guard && (!ir.has_pre_guard || ir.guard_reg != ir.pre_guard_reg)) last_use[ir.guard_reg] = hot_end + 1;
         ir.live_lut_count = 0;
         for (std::size_t r = 0; r < ir.reg_count; ++r) {
             if (is_def[r] && def_pc[r] <= split && last_use[r] > split + 1) {
@@ -650,13 +654,25 @@ struct Compiler {
                 const ExprVal cond = parse_expr();
                 expect(TokKind::RParen, "l0::Compiler: expected ')' after guard condition");
                 expect(TokKind::Semi, "l0::Compiler: expected ';' after guard(cond)");
-                if (!ir.has_guard) {
-                    ir.guard_reg = cond.reg;
-                    ir.has_guard = true;
+                if (!ir.has_lut2d) {
+                    if (ir.has_pre_guard) {
+                        const uint16_t dst = alloc_reg();
+                        emit(Inst{Op::BitOr, ValueType::Bool, dst, ir.pre_guard_reg, cond.reg, 0, 0, {}});
+                        ir.pre_guard_reg = dst;
+                    } else {
+                        ir.pre_guard_reg = cond.reg;
+                        ir.has_pre_guard = true;
+                    }
+                    if (!ir.has_guard) { ir.guard_reg = ir.pre_guard_reg; ir.has_guard = true; }
                 } else {
-                    const uint16_t dst = alloc_reg();
-                    emit(Inst{Op::BitOr, ValueType::Bool, dst, ir.guard_reg, cond.reg, 0, 0, {}});
-                    ir.guard_reg = dst;
+                    if (ir.has_guard && (!ir.has_pre_guard || ir.guard_reg != ir.pre_guard_reg)) {
+                        const uint16_t dst = alloc_reg();
+                        emit(Inst{Op::BitOr, ValueType::Bool, dst, ir.guard_reg, cond.reg, 0, 0, {}});
+                        ir.guard_reg = dst;
+                    } else {
+                        ir.guard_reg = cond.reg;
+                        ir.has_guard = true;
+                    }
                 }
                 return;
             }
@@ -980,6 +996,15 @@ struct Compiler {
             advance();
             const ExprVal v = parse_unary();
             if (v.is_const) { ++ir.const_folds; return emit_imm(v.const_val == 0 ? 1ULL : 0ULL, ValueType::Bool); }
+            if (ir.inst_count > 0) {
+                Inst& prev = ir.insts[ir.inst_count - 1];
+                if (prev.dst == v.reg && is_float_type(prev.type)) {
+                    if (prev.op == Op::Lt) { prev.op = Op::Nlt; return ExprVal{v.reg, ValueType::Bool, false, 0}; }
+                    if (prev.op == Op::Le) { prev.op = Op::Nle; return ExprVal{v.reg, ValueType::Bool, false, 0}; }
+                    if (prev.op == Op::Gt) { prev.op = Op::Ngt; return ExprVal{v.reg, ValueType::Bool, false, 0}; }
+                    if (prev.op == Op::Ge) { prev.op = Op::Nge; return ExprVal{v.reg, ValueType::Bool, false, 0}; }
+                }
+            }
             const uint16_t dst = alloc_reg();
             emit(Inst{Op::LogNot, ValueType::Bool, dst, v.reg, 0, 0, 0, {}});
             return ExprVal{dst, ValueType::Bool, false, 0};
@@ -1021,6 +1046,13 @@ struct Compiler {
                     ++ir.selects_emitted;
                     return ExprVal{dst, a.type, false, 0};
                 }
+                if (name == "andnot") {
+                    const ExprVal m = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in andnot");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after andnot");
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::AndNot, x.type, dst, m.reg, x.reg, 0, 0, {}});
+                    return ExprVal{dst, x.type, false, 0};
+                }
                 if (name == "clamp") {
                     const ExprVal x  = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp");
                     const ExprVal lo = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in clamp");
@@ -1038,24 +1070,55 @@ struct Compiler {
                     return ExprVal{dst, rt, false, 0};
                 }
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
-                    name == "fast_sin" || name == "fast_cos" ||
+                    name == "fast_erfc" || name == "fast_sin" || name == "fast_cos" ||
                     name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
-                    name == "fast_rsqrt" || name == "fast_qroot" || name == "fast_exp_small") {
+                    name == "fast_rsqrt" || name == "fast_qroot" ||
+                    name == "fast_exp_small" || name == "fast_exp_neg_small") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after quant intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
-                    if (name == "fast_log")       op = Op::FastLog;
-                    if (name == "fast_sqrt")      op = Op::FastSqrt;
-                    if (name == "fast_sin")       op = Op::FastSin;
-                    if (name == "fast_cos")       op = Op::FastCos;
-                    if (name == "fast_norm_cdf")  op = Op::FastNormCdf;
-                    if (name == "fast_expm1")     op = Op::FastExpm1;
-                    if (name == "fast_rcp")       op = Op::FastRcp;
-                    if (name == "fast_rsqrt")     op = Op::FastRsqrt;
-                    if (name == "fast_qroot")     op = Op::FastQroot;
-                    if (name == "fast_exp_small") op = Op::FastExpSmall;
+                    if (name == "fast_log")           op = Op::FastLog;
+                    if (name == "fast_sqrt")          op = Op::FastSqrt;
+                    if (name == "fast_erfc")          op = Op::FastErfc;
+                    if (name == "fast_sin")           op = Op::FastSin;
+                    if (name == "fast_cos")           op = Op::FastCos;
+                    if (name == "fast_norm_cdf")      op = Op::FastNormCdf;
+                    if (name == "fast_expm1")         op = Op::FastExpm1;
+                    if (name == "fast_rcp")           op = Op::FastRcp;
+                    if (name == "fast_rsqrt")         op = Op::FastRsqrt;
+                    if (name == "fast_qroot")         op = Op::FastQroot;
+                    if (name == "fast_exp_small")     op = Op::FastExpSmall;
+                    if (name == "fast_exp_neg_small") op = Op::FastExpNegSmall;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
+                }
+                if (name == "out_of_pos_range") {
+                    const ExprVal x  = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in out_of_pos_range");
+                    const ExprVal hi = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after out_of_pos_range");
+                    if (!hi.is_const || !is_float_type(hi.type) || !(std::bit_cast<double>(hi.const_val) >= 0.0))
+                        throw "l0::Compiler: out_of_pos_range requires positive const f64";
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::OutPosRange, ValueType::Bool, dst, x.reg, 0, 0, hi.const_val, {}});
+                    return ExprVal{dst, ValueType::Bool, false, 0};
+                }
+                if (name == "out_of_exp_range") {
+                    const ExprVal x   = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in out_of_exp_range");
+                    const ExprVal loe = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in out_of_exp_range");
+                    const ExprVal hie = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after out_of_exp_range");
+                    if (!loe.is_const || !hie.is_const) throw "l0::Compiler: out_of_exp_range requires const bounds";
+                    const int64_t lo_i = static_cast<int64_t>(loe.const_val);
+                    const int64_t hi_i = static_cast<int64_t>(hie.const_val);
+                    if (lo_i < -1022 || hi_i > 1023 || lo_i > hi_i) throw "l0::Compiler: bad exponent range";
+                    const uint64_t lo_b = static_cast<uint64_t>(1023 + lo_i) << 52;
+                    const uint64_t hi_b = static_cast<uint64_t>(1023 + hi_i) << 52;
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::OutExpRange, ValueType::Bool, dst, x.reg,
+                              static_cast<uint16_t>(1023 + lo_i), 0, hi_b - lo_b, {}});
+                    return ExprVal{dst, ValueType::Bool, false, 0};
+                }
+                if (name == "as_bool") {
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after as_bool");
+                    return ExprVal{x.reg, ValueType::Bool, x.is_const, x.const_val};
                 }
                 if (name == "f64") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after f64()");
@@ -1089,6 +1152,32 @@ struct Compiler {
                 if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected field or method name after '.'";
                 const std::string_view member = cur.text;
                 advance();
+                if (v.type == ValueType::Lut2D) {
+                    if (ir.has_lut2d) throw "l0::Compiler: at most one lut.eval per kernel";
+                    if (member != "eval") throw "l0::Compiler: expected lut.eval(u, v[, d])";
+                    expect(TokKind::LParen, "l0::Compiler: expected '(' after lut.eval");
+                    const ExprVal u = parse_expr();
+                    expect(TokKind::Comma, "l0::Compiler: expected ',' between lut.eval args");
+                    const ExprVal v_arg = parse_expr();
+                    uint16_t d_reg = 0;
+                    if (cur.kind == TokKind::Comma) {
+                        advance();
+                        d_reg = parse_expr().reg;
+                        ir.lut_has_denom = true;
+                        ir.lut_d_reg     = d_reg;
+                    }
+                    expect(TokKind::RParen, "l0::Compiler: expected ')' after lut.eval args");
+                    const uint16_t val_reg = alloc_reg();
+                    ir.has_lut2d      = true;
+                    ir.lut_auto_guard = true;
+                    ir.lut_pc         = static_cast<uint16_t>(ir.inst_count);
+                    ir.lut_u_reg      = u.reg;
+                    ir.lut_v_reg      = v_arg.reg;
+                    ir.lut_val_reg    = val_reg;
+                    ir.lut_ok_reg     = 0;
+                    emit(Inst{Op::Lut2DEval, ValueType::F64, val_reg, u.reg, v_arg.reg, d_reg, 0, {}});
+                    return ExprVal{val_reg, ValueType::F64, false, 0};
+                }
 #if L0_HAS_HANDLES
                 if (cur.kind == TokKind::LParen) {
                     advance();
@@ -1167,6 +1256,8 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = r[I.src1] | r[I.src2];
     } else if constexpr (I.op == Op::BitXor) {
         r[I.dst] = r[I.src1] ^ r[I.src2];
+    } else if constexpr (I.op == Op::AndNot) {
+        r[I.dst] = (r[I.src1] != 0) ? 0ULL : r[I.src2];
     } else if constexpr (I.op == Op::Shl) {
         r[I.dst] = r[I.src1] << (r[I.src2] & 63ULL);
     } else if constexpr (I.op == Op::Shr) {
@@ -1198,6 +1289,19 @@ template <Inst I, std::size_t NRegs>
         if constexpr (is_float_type(I.type))       r[I.dst] = (std::bit_cast<double>(r[I.src1]) >= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
         else if constexpr (is_signed_type(I.type)) r[I.dst] = (static_cast<int64_t>(r[I.src1]) >= static_cast<int64_t>(r[I.src2])) ? 1ULL : 0ULL;
         else                                       r[I.dst] = (r[I.src1] >= r[I.src2]) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::Nlt) {
+        r[I.dst] = !(std::bit_cast<double>(r[I.src1]) < std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::Nle) {
+        r[I.dst] = !(std::bit_cast<double>(r[I.src1]) <= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::Ngt) {
+        r[I.dst] = !(std::bit_cast<double>(r[I.src1]) > std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::Nge) {
+        r[I.dst] = !(std::bit_cast<double>(r[I.src1]) >= std::bit_cast<double>(r[I.src2])) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::OutPosRange) {
+        r[I.dst] = (r[I.src1] > I.imm) ? 1ULL : 0ULL;
+    } else if constexpr (I.op == Op::OutExpRange) {
+        const uint64_t lo_b = static_cast<uint64_t>(I.src2) << 52;
+        r[I.dst] = ((r[I.src1] - lo_b) > I.imm) ? 1ULL : 0ULL;
     } else if constexpr (I.op == Op::Select) {
         r[I.dst] = l0::select(r[I.src1] != 0, r[I.src2], r[I.src3]);
     } else if constexpr (I.op == Op::Min) {
@@ -1227,6 +1331,8 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_log(std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::FastSqrt) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastErfc) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_erfc(std::bit_cast<double>(r[I.src1])));
 #if L0_HAS_QUANT_EXTRA
     } else if constexpr (I.op == Op::FastSin) {
         double s = 0.0, c = 0.0; l0::quant::fast_sin_cos(std::bit_cast<double>(r[I.src1]), s, c);
@@ -1247,6 +1353,8 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_sqrt(l0::quant::fast_sqrt(std::bit_cast<double>(r[I.src1]))));
     } else if constexpr (I.op == Op::FastExpSmall) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_exp(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastExpNegSmall) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_exp(-std::bit_cast<double>(r[I.src1])));
     } else if constexpr (I.op == Op::ToF64) {
         r[I.dst] = std::bit_cast<uint64_t>(static_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::ToU64) {
@@ -1319,6 +1427,8 @@ consteval auto extract_fallback_insts() noexcept {
                 break;
             case Op::BitAnd: r[ins.dst] = r[ins.src1] & r[ins.src2]; break;
             case Op::BitOr:  r[ins.dst] = r[ins.src1] | r[ins.src2]; break;
+            case Op::BitXor: r[ins.dst] = r[ins.src1] ^ r[ins.src2]; break;
+            case Op::AndNot: r[ins.dst] = (r[ins.src1] != 0) ? 0ULL : r[ins.src2]; break;
             case Op::LogNot: r[ins.dst] = (r[ins.src1] == 0) ? 1ULL : 0ULL; break;
             case Op::Eq:
                 if (is_float_type(ins.type)) r[ins.dst] = (f64(ins.src1) == f64(ins.src2)) ? 1ULL : 0ULL;
@@ -1348,6 +1458,16 @@ consteval auto extract_fallback_insts() noexcept {
                 else if (is_signed_type(ins.type)) r[ins.dst] = (static_cast<int64_t>(r[ins.src1]) >= static_cast<int64_t>(r[ins.src2])) ? 1ULL : 0ULL;
                 else r[ins.dst] = (r[ins.src1] >= r[ins.src2]) ? 1ULL : 0ULL;
                 break;
+            case Op::Nlt: r[ins.dst] = !(f64(ins.src1) < f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Nle: r[ins.dst] = !(f64(ins.src1) <= f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Ngt: r[ins.dst] = !(f64(ins.src1) > f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::Nge: r[ins.dst] = !(f64(ins.src1) >= f64(ins.src2)) ? 1ULL : 0ULL; break;
+            case Op::OutPosRange: r[ins.dst] = (r[ins.src1] > ins.imm) ? 1ULL : 0ULL; break;
+            case Op::OutExpRange: {
+                const uint64_t lo_b = static_cast<uint64_t>(ins.src2) << 52;
+                r[ins.dst] = ((r[ins.src1] - lo_b) > ins.imm) ? 1ULL : 0ULL;
+                break;
+            }
             case Op::Select: r[ins.dst] = (r[ins.src1] != 0) ? r[ins.src2] : r[ins.src3]; break;
             case Op::Min:    setf(ins.dst, f64(ins.src1) < f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
             case Op::Max:    setf(ins.dst, f64(ins.src1) > f64(ins.src2) ? f64(ins.src1) : f64(ins.src2)); break;
@@ -1355,6 +1475,7 @@ consteval auto extract_fallback_insts() noexcept {
             case Op::FastExp:     setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
             case Op::FastLog:     setf(ins.dst, l0::quant::fast_log(f64(ins.src1))); break;
             case Op::FastSqrt:    setf(ins.dst, l0::quant::fast_sqrt(f64(ins.src1))); break;
+            case Op::FastErfc:    setf(ins.dst, l0::quant::fast_erfc(f64(ins.src1))); break;
 #if L0_HAS_QUANT_EXTRA
             case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
             case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
@@ -1362,7 +1483,8 @@ consteval auto extract_fallback_insts() noexcept {
             case Op::FastRcp:     setf(ins.dst, 1.0 / f64(ins.src1)); break;
             case Op::FastRsqrt:    setf(ins.dst, 1.0 / l0::quant::fast_sqrt(f64(ins.src1))); break;
             case Op::FastQroot:    setf(ins.dst, l0::quant::fast_sqrt(l0::quant::fast_sqrt(f64(ins.src1)))); break;
-            case Op::FastExpSmall: setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
+            case Op::FastExpSmall:    setf(ins.dst, l0::quant::fast_exp(f64(ins.src1))); break;
+            case Op::FastExpNegSmall: setf(ins.dst, l0::quant::fast_exp(-f64(ins.src1))); break;
             case Op::JumpIfZero:  if (r[ins.src1] == 0) off = static_cast<std::size_t>(ins.imm) - base_pc; break;
             case Op::Jump:        off = static_cast<std::size_t>(ins.imm) - base_pc; break;
 #if L0_HAS_QUANT_MC

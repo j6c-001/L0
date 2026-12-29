@@ -74,12 +74,26 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::cmp_gt(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Ge) {
         r[I.dst] = Ops::cmp_ge(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Nlt) {
+        r[I.dst] = Ops::cmp_nlt(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Nle) {
+        r[I.dst] = Ops::cmp_nle(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Ngt) {
+        r[I.dst] = Ops::cmp_ngt(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::Nge) {
+        r[I.dst] = Ops::cmp_nge(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::OutPosRange) {
+        r[I.dst] = Ops::template out_pos_range<I.imm>(r[I.src1]);
+    } else if constexpr (I.op == Op::OutExpRange) {
+        r[I.dst] = Ops::template out_exp_range<I.src2, I.imm>(r[I.src1]);
     } else if constexpr (I.op == Op::BitOr) {
         r[I.dst] = Ops::mask_or(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::BitAnd) {
         r[I.dst] = Ops::mask_and(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::BitXor) {
         r[I.dst] = Ops::mask_xor(r[I.src1], r[I.src2]);
+    } else if constexpr (I.op == Op::AndNot) {
+        r[I.dst] = Ops::andnot(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::LogNot) {
         r[I.dst] = Ops::mask_not(r[I.src1]);
     } else if constexpr (I.op == Op::Select) {
@@ -104,6 +118,8 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::fqroot(r[I.src1]);
     } else if constexpr (I.op == Op::FastExpSmall) {
         r[I.dst] = Ops::fexp_small(r[I.src1]);
+    } else if constexpr (I.op == Op::FastExpNegSmall) {
+        r[I.dst] = Ops::fexp_neg_small(r[I.src1]);
     }
 }
 

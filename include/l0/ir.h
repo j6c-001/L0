@@ -64,6 +64,7 @@ enum class Op : uint8_t {
     BitAnd,
     BitOr,
     BitXor,
+    AndNot,
     Shl,
     Shr,
     Neg,
@@ -75,6 +76,12 @@ enum class Op : uint8_t {
     Le,
     Gt,
     Ge,
+    Nlt,
+    Nle,
+    Ngt,
+    Nge,
+    OutPosRange,
+    OutExpRange,
     Select,
     Min,
     Max,
@@ -83,6 +90,7 @@ enum class Op : uint8_t {
     FastExp,
     FastLog,
     FastSqrt,
+    FastErfc,
     FastSin,
     FastCos,
     FastNormCdf,
@@ -91,6 +99,7 @@ enum class Op : uint8_t {
     FastRsqrt,
     FastQroot,
     FastExpSmall,
+    FastExpNegSmall,
     Lut2DEval,
     ToF64,
     ToU64,
@@ -181,6 +190,8 @@ struct CompiledIR {
     uint8_t ret_count = 1;
     uint16_t guard_reg = 0;
     bool has_guard = false;
+    uint16_t pre_guard_reg = 0;
+    bool has_pre_guard = false;
     uint16_t batch_guard_reg = 0;
     bool has_batch_guard = false;
     uint16_t batch_guard_end_pc = 0;
@@ -200,11 +211,14 @@ struct CompiledIR {
     std::array<uint16_t, 24> live_split_regs{};
     std::array<bool, 24>     live_split_is_mask{};
 
-    // Auto-detected 2D LUT software-pipeline metadata (splits at lut.eval(u, v))
+    // Auto-detected 2D LUT software-pipeline metadata (splits at lut.eval(u, v[, d]))
     bool     has_lut2d = false;
+    bool     lut_auto_guard = false;
+    bool     lut_has_denom = false;
     uint16_t lut_pc = 0;
     uint16_t lut_u_reg = 0;
     uint16_t lut_v_reg = 0;
+    uint16_t lut_d_reg = 0;
     uint16_t lut_val_reg = 0;
     uint16_t lut_ok_reg = 0;
     uint8_t  live_lut_count = 0;

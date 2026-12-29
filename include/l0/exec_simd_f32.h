@@ -26,9 +26,27 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 cmp_le(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_LE_OQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_gt(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_GT_OQ)}; }
     [[gnu::always_inline]] static SimdF32 cmp_ge(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_GE_OQ)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nlt(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_NLT_UQ)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nle(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_NLE_UQ)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ngt(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_NGT_UQ)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nge(SimdF32 a, SimdF32 b) noexcept { return {_mm256_cmp_ps(a.v, b.v, _CMP_NGE_UQ)}; }
+    template <uint64_t HiBits>
+    [[gnu::always_inline]] static SimdF32 out_pos_range(SimdF32 a) noexcept {
+        const __m256 hi = _mm256_set1_ps(static_cast<float>(std::bit_cast<double>(HiBits)));
+        return {_mm256_or_ps(_mm256_cmp_ps(a.v, _mm256_setzero_ps(), _CMP_NGE_UQ),
+                             _mm256_cmp_ps(a.v, hi, _CMP_NLE_UQ))};
+    }
+    template <uint16_t LoBiasedExp, uint64_t SpanBits>
+    [[gnu::always_inline]] static SimdF32 out_exp_range(SimdF32 a) noexcept {
+        const double lo_d = std::bit_cast<double>(static_cast<uint64_t>(LoBiasedExp) << 52);
+        const double hi_d = std::bit_cast<double>((static_cast<uint64_t>(LoBiasedExp) << 52) + SpanBits);
+        return {_mm256_or_ps(_mm256_cmp_ps(a.v, _mm256_set1_ps(static_cast<float>(lo_d)), _CMP_NGE_UQ),
+                             _mm256_cmp_ps(a.v, _mm256_set1_ps(static_cast<float>(hi_d)), _CMP_NLE_UQ))};
+    }
     [[gnu::always_inline]] static SimdF32 mask_or(SimdF32 a, SimdF32 b) noexcept { return {_mm256_or_ps(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF32 mask_and(SimdF32 a, SimdF32 b) noexcept { return {_mm256_and_ps(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF32 mask_xor(SimdF32 a, SimdF32 b) noexcept { return {_mm256_xor_ps(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 andnot(SimdF32 m, SimdF32 x) noexcept { return {_mm256_andnot_ps(m.v, x.v)}; }
     [[gnu::always_inline]] static SimdF32 mask_not(SimdF32 a) noexcept { return {_mm256_andnot_ps(a.v, _mm256_castsi256_ps(_mm256_set1_epi32(-1)))}; }
     [[gnu::always_inline]] static int movemask(SimdF32 a) noexcept { return _mm256_movemask_ps(a.v); }
     [[gnu::always_inline]] static SimdF32 select(SimdF32 m, SimdF32 a, SimdF32 b) noexcept { return {_mm256_blendv_ps(b.v, a.v, m.v)}; }
@@ -41,6 +59,7 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 frsqrt(SimdF32 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l0::quant::fast_sqrt_v(l0::quant::fast_sqrt_v(a.v))}; }
     [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fexp_neg_small(SimdF32 a) noexcept { return {l0::quant::fast_exp_v(_mm256_xor_ps(a.v, _mm256_set1_ps(-0.0f)))}; }
 };
 
 } // namespace l0::detail

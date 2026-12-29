@@ -101,6 +101,10 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     return std::sqrt(x);
 }
 
+[[gnu::always_inline]] inline double fast_erfc(double x) noexcept {
+    return std::erfc(x);
+}
+
 } // namespace l0::quant
 
 #if __has_include(<l0/quant_extra.h>)

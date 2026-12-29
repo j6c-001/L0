@@ -20,7 +20,11 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 mul(SimdF64 a, SimdF64 b) noexcept { return {_mm256_mul_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 div(SimdF64 a, SimdF64 b) noexcept { return {_mm256_div_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 neg(SimdF64 a) noexcept { return {_mm256_xor_pd(a.v, _mm256_set1_pd(-0.0))}; }
-    [[gnu::always_inline]] static SimdF64 abs(SimdF64 a) noexcept { return {_mm256_andnot_pd(_mm256_set1_pd(-0.0), a.v)}; }
+    [[gnu::always_inline]] static SimdF64 abs(SimdF64 a) noexcept {
+        alignas(32) static constexpr uint64_t kAbsMask[4] = {
+            0x7FFFFFFFFFFFFFFFULL, 0x7FFFFFFFFFFFFFFFULL, 0x7FFFFFFFFFFFFFFFULL, 0x7FFFFFFFFFFFFFFFULL};
+        return {_mm256_and_pd(a.v, _mm256_castsi256_pd(_mm256_load_si256(reinterpret_cast<const __m256i*>(kAbsMask))))};
+    }
     [[gnu::always_inline]] static SimdF64 vmin(SimdF64 a, SimdF64 b) noexcept { return {_mm256_min_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 vmax(SimdF64 a, SimdF64 b) noexcept { return {_mm256_max_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 cmp_eq(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_EQ_OQ)}; }
@@ -29,9 +33,36 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 cmp_le(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_LE_OQ)}; }
     [[gnu::always_inline]] static SimdF64 cmp_gt(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_GT_OQ)}; }
     [[gnu::always_inline]] static SimdF64 cmp_ge(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_GE_OQ)}; }
+    [[gnu::always_inline]] static SimdF64 cmp_nlt(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_NLT_UQ)}; }
+    [[gnu::always_inline]] static SimdF64 cmp_nle(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_NLE_UQ)}; }
+    [[gnu::always_inline]] static SimdF64 cmp_ngt(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_NGT_UQ)}; }
+    [[gnu::always_inline]] static SimdF64 cmp_nge(SimdF64 a, SimdF64 b) noexcept { return {_mm256_cmp_pd(a.v, b.v, _CMP_NGE_UQ)}; }
+    template <uint64_t HiBits>
+    [[gnu::always_inline]] static SimdF64 out_pos_range(SimdF64 a) noexcept {
+        alignas(32) static constexpr uint64_t kSign[4] = {
+            0x8000000000000000ULL, 0x8000000000000000ULL, 0x8000000000000000ULL, 0x8000000000000000ULL};
+        constexpr uint64_t kB = HiBits ^ 0x8000000000000000ULL;
+        alignas(32) static constexpr uint64_t kLim[4] = {kB, kB, kB, kB};
+        const __m256i x_u = _mm256_xor_si256(
+            _mm256_castpd_si256(a.v), _mm256_load_si256(reinterpret_cast<const __m256i*>(kSign)));
+        return {_mm256_castsi256_pd(_mm256_cmpgt_epi64(
+            x_u, _mm256_load_si256(reinterpret_cast<const __m256i*>(kLim))))};
+    }
+    template <uint16_t LoBiasedExp, uint64_t SpanBits>
+    [[gnu::always_inline]] static SimdF64 out_exp_range(SimdF64 a) noexcept {
+        constexpr uint64_t kSub = (static_cast<uint64_t>(LoBiasedExp) << 52) + 0x8000000000000000ULL;
+        constexpr uint64_t kLimVal = SpanBits ^ 0x8000000000000000ULL;
+        alignas(32) static constexpr uint64_t kSubV[4] = {kSub, kSub, kSub, kSub};
+        alignas(32) static constexpr uint64_t kLimV[4] = {kLimVal, kLimVal, kLimVal, kLimVal};
+        const __m256i x_u = _mm256_sub_epi64(
+            _mm256_castpd_si256(a.v), _mm256_load_si256(reinterpret_cast<const __m256i*>(kSubV)));
+        return {_mm256_castsi256_pd(_mm256_cmpgt_epi64(
+            x_u, _mm256_load_si256(reinterpret_cast<const __m256i*>(kLimV))))};
+    }
     [[gnu::always_inline]] static SimdF64 mask_or(SimdF64 a, SimdF64 b) noexcept { return {_mm256_or_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 mask_and(SimdF64 a, SimdF64 b) noexcept { return {_mm256_and_pd(a.v, b.v)}; }
     [[gnu::always_inline]] static SimdF64 mask_xor(SimdF64 a, SimdF64 b) noexcept { return {_mm256_xor_pd(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF64 andnot(SimdF64 m, SimdF64 x) noexcept { return {_mm256_andnot_pd(m.v, x.v)}; }
     [[gnu::always_inline]] static SimdF64 mask_not(SimdF64 a) noexcept { return {_mm256_andnot_pd(a.v, _mm256_castsi256_pd(_mm256_set1_epi64x(-1)))}; }
     [[gnu::always_inline]] static int movemask(SimdF64 a) noexcept { return _mm256_movemask_pd(a.v); }
     [[gnu::always_inline]] static SimdF64 select(SimdF64 m, SimdF64 a, SimdF64 b) noexcept { return {_mm256_blendv_pd(b.v, a.v, m.v)}; }
@@ -46,10 +77,11 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 frsqrt(SimdF64 a) noexcept { return {l0::quant::fast_rsqrt_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fqroot(SimdF64 a) noexcept { return {_mm256_sqrt_pd(_mm256_sqrt_pd(a.v))}; }
     [[gnu::always_inline]] static SimdF64 fexp_small(SimdF64 a) noexcept { return {l0::quant::fast_exp_small_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fexp_neg_small(SimdF64 a) noexcept { return {l0::quant::fast_exp_neg_small_v(a.v)}; }
 };
 } // namespace detail
 
-/// Contiguous 4-wide double load + 4x4 register transpose from 4 adjacent double fields.
+/// Contiguous 4-wide double load + 4x4 register transpose (lane order [0, 2, 1, 3] for shuffle-free scatter).
 template <typename T>
 [[gnu::always_inline]] inline void load4_pd_block4(
     const T* __restrict arr, double T::*first_field,
@@ -58,42 +90,55 @@ template <typename T>
     const __m256d r1 = _mm256_loadu_pd(&(arr[1].*first_field));
     const __m256d r2 = _mm256_loadu_pd(&(arr[2].*first_field));
     const __m256d r3 = _mm256_loadu_pd(&(arr[3].*first_field));
-    const __m256d u0 = _mm256_unpacklo_pd(r0, r1);
-    const __m256d u1 = _mm256_unpackhi_pd(r0, r1);
-    const __m256d u2 = _mm256_unpacklo_pd(r2, r3);
-    const __m256d u3 = _mm256_unpackhi_pd(r2, r3);
+    const __m256d u0 = _mm256_unpacklo_pd(r0, r2);
+    const __m256d u1 = _mm256_unpackhi_pd(r0, r2);
+    const __m256d u2 = _mm256_unpacklo_pd(r1, r3);
+    const __m256d u3 = _mm256_unpackhi_pd(r1, r3);
     f0 = {_mm256_permute2f128_pd(u0, u2, 0x20)};
     f1 = {_mm256_permute2f128_pd(u1, u3, 0x20)};
     f2 = {_mm256_permute2f128_pd(u0, u2, 0x31)};
     f3 = {_mm256_permute2f128_pd(u1, u3, 0x31)};
 }
 
-/// Contiguous 4-wide double load of a single double field.
+/// Contiguous 4-wide double load of a single double field (lane order [0, 2, 1, 3]).
 template <typename T>
 [[gnu::always_inline]] inline SimdF64 load4_pd_field(
     const T* __restrict arr, double T::*field) noexcept {
-    return {_mm256_setr_pd(arr[0].*field, arr[1].*field, arr[2].*field, arr[3].*field)};
+    return {_mm256_setr_pd(arr[0].*field, arr[2].*field, arr[1].*field, arr[3].*field)};
 }
 
-/// Contiguous 4-wide load of `{double, bool}` adjacent pair (bool -> {+1.0, -1.0}).
+/// Contiguous 4-wide load of `{double, bool}` adjacent 16B pair (lane order [0, 2, 1, 3], bool in bit 63).
+template <typename T>
+[[gnu::always_inline]] inline void load4_pd_double_and_bool(
+    const T* __restrict arr, double T::*dfield, bool T::*bfield,
+    SimdF64& out_d, SimdF64& out_mask) noexcept {
+    (void)bfield;
+    const __m128d p0 = _mm_loadu_pd(&(arr[0].*dfield));
+    const __m128d p1 = _mm_loadu_pd(&(arr[1].*dfield));
+    const __m128d p2 = _mm_loadu_pd(&(arr[2].*dfield));
+    const __m128d p3 = _mm_loadu_pd(&(arr[3].*dfield));
+    const __m256d p01 = _mm256_insertf128_pd(_mm256_castpd128_pd256(p0), p1, 1);
+    const __m256d p23 = _mm256_insertf128_pd(_mm256_castpd128_pd256(p2), p3, 1);
+    out_d = {_mm256_unpacklo_pd(p01, p23)};
+    out_mask = {_mm256_castsi256_pd(_mm256_slli_epi64(_mm256_castpd_si256(_mm256_unpackhi_pd(p01, p23)), 63))};
+}
+
+/// Contiguous 4-wide load of `{double, bool}` adjacent pair (lane order [0, 2, 1, 3], bool -> {+1.0, -1.0}).
 template <typename T>
 [[gnu::always_inline]] inline void load4_pd_double_and_sign(
     const T* __restrict arr, double T::*dfield, SimdF64& out_d, SimdF64& out_sign) noexcept {
-    const __m128d tc0 = _mm_loadu_pd(&(arr[0].*dfield));
-    const __m128d tc1 = _mm_loadu_pd(&(arr[1].*dfield));
-    const __m128d tc2 = _mm_loadu_pd(&(arr[2].*dfield));
-    const __m128d tc3 = _mm_loadu_pd(&(arr[3].*dfield));
-    out_d = {_mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_unpacklo_pd(tc0, tc1)),
-                                  _mm_unpacklo_pd(tc2, tc3), 1)};
-    const __m256i raw = _mm256_castpd_si256(_mm256_insertf128_pd(
-        _mm256_castpd128_pd256(_mm_unpackhi_pd(tc0, tc1)),
-        _mm_unpackhi_pd(tc2, tc3), 1));
-    const __m256i one_i64 = _mm256_set1_epi64x(1);
-    const __m256d mask = _mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(raw, one_i64), one_i64));
+    const __m128d p0 = _mm_loadu_pd(&(arr[0].*dfield));
+    const __m128d p1 = _mm_loadu_pd(&(arr[1].*dfield));
+    const __m128d p2 = _mm_loadu_pd(&(arr[2].*dfield));
+    const __m128d p3 = _mm_loadu_pd(&(arr[3].*dfield));
+    const __m256d p01 = _mm256_insertf128_pd(_mm256_castpd128_pd256(p0), p1, 1);
+    const __m256d p23 = _mm256_insertf128_pd(_mm256_castpd128_pd256(p2), p3, 1);
+    out_d = {_mm256_unpacklo_pd(p01, p23)};
+    const __m256d mask = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_castpd_si256(_mm256_unpackhi_pd(p01, p23)), 63));
     out_sign = {_mm256_blendv_pd(_mm256_set1_pd(-1.0), _mm256_set1_pd(1.0), mask)};
 }
 
-/// Contiguous 4-wide store of `{double, bool}` 16-byte output structs.
+/// Contiguous 4-wide store of `{double, bool}` 16-byte output structs from lane order [0, 2, 1, 3].
 template <typename OutT>
 [[gnu::always_inline]] inline void store4_f64_bool(
     OutT* __restrict out, SimdF64 val, SimdF64 flag_f64) noexcept {
@@ -101,10 +146,8 @@ template <typename OutT>
                   "l0::store4_f64_bool requires a 16-byte {double, bool} output struct");
     const __m256d nz = _mm256_cmp_pd(flag_f64.v, _mm256_setzero_pd(), _CMP_NEQ_OQ);
     const __m256d flag_bits = _mm256_and_pd(nz, _mm256_castsi256_pd(_mm256_set1_epi64x(1)));
-    const __m256d lo_inter = _mm256_unpacklo_pd(val.v, flag_bits);
-    const __m256d hi_inter = _mm256_unpackhi_pd(val.v, flag_bits);
-    _mm256_storeu_pd(reinterpret_cast<double*>(out),     _mm256_permute2f128_pd(lo_inter, hi_inter, 0x20));
-    _mm256_storeu_pd(reinterpret_cast<double*>(out + 2), _mm256_permute2f128_pd(lo_inter, hi_inter, 0x31));
+    _mm256_storeu_pd(reinterpret_cast<double*>(out),     _mm256_unpacklo_pd(val.v, flag_bits));
+    _mm256_storeu_pd(reinterpret_cast<double*>(out + 2), _mm256_unpackhi_pd(val.v, flag_bits));
 }
 
 } // namespace l0
