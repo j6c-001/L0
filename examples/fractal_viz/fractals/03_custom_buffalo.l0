@@ -1,0 +1,12 @@
+// ============================================================================
+// 03_custom_buffalo.l0 — Buffalo / Heart Fractal
+// ============================================================================
+// Takes absolute values of BOTH the real and imaginary parts of z^2, producing
+// dramatic gothic spires, horned silhouettes, and lace-like mini-brots.
+// ============================================================================
+fn step(zr: f64, zi: f64, cr: f64, ci: f64, kr: f64, ki: f64) -> (f64, f64) {
+    // TRY: Remove `abs(...)` from `ni` to get the Celtic fractal, or add `abs(zr)` inside!
+    let nr = abs(zr * zr - zi * zi) + cr + kr * 0.0;
+    let ni = abs(2.0 * zr * zi) + ci + ki * 0.0;
+    return (nr, ni);
+}

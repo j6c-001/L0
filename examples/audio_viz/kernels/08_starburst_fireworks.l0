@@ -1,0 +1,45 @@
+// ============================================================================
+// 08_starburst_fireworks.l0 — Audio-Driven Warp-Speed Starburst
+// ============================================================================
+// Uses the golden angle (~2.39996 rad) to scatter all 64 bands evenly in all
+// directions without clumping, like a warp-speed starfield or firework burst!
+// Quiet moments drift gently; loud hits & bass drops launch streaks outward.
+//
+// OUTPUTS: (x0, y0, x1, y1, thick, r, g, b)
+// ============================================================================
+fn viz(u: f64, mag: f64, flux: f64, peak: f64, bass: f64, time: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+
+    // Golden-angle phyllotaxis scattering (64 * 2.39996 = 153.597 rad).
+    // TRY: Change 153.597 to 6.28318 for an orderly sunburst wheel instead of scattered stars!
+    let ang = u * 153.597 + time * 0.22;
+
+    // Smooth radial cycle: each star drifts outward over time and wraps via triangle wave.
+    // TRY: Change `time * 0.85` to `time * 2.2` for hyperdrive warp speed!
+    let cycle = 0.5 + 0.5 * fast_sin(u * 19.0 + time * 0.85);
+
+    // Tail starts closer to center; head shoots outward on `mag` and `flux`.
+    let r_head = clamp(0.08 + cycle * 0.55 + mag * 0.32 + flux * 0.35 + bass * 0.12, 0.06, 0.98);
+    let streak = clamp(0.04 + mag * 0.18 + flux * 0.28 + bass * 0.08, 0.02, 0.42);
+    let r_tail = max(0.02, r_head - streak);
+
+    // Convert to screen coordinates (stretch X slightly by 1.35 to fill widescreen!).
+    // TRY: Change 1.35 to 1.0 for a circular firework shell.
+    let ca = fast_cos(ang);
+    let sa = fast_sin(ang);
+    let x0 = ca * r_tail * 1.35;
+    let y0 = sa * r_tail;
+    let x1 = ca * r_head * 1.35;
+    let y1 = sa * r_head;
+
+    // Brighter, louder stars leave thicker glowing trails.
+    let thick = 0.008 + mag * 0.012 + flux * 0.018;
+
+    // Firework spark colors: gold, coral, electric sky-blue, twinkling with time.
+    let twinkle = 0.5 + 0.5 * fast_sin(u * 41.0 + time * 6.0);
+    let r = clamp(0.55 + 0.45 * fast_cos(u * 12.0 + time) + flux * 0.45, 0.0, 1.0);
+    let g = clamp(0.40 + 0.55 * twinkle + mag * 0.25, 0.0, 1.0);
+    let b = clamp(0.45 + 0.55 * fast_sin(u * 9.0 - time * 1.4) + peak * 0.30, 0.0, 1.0);
+
+    return (x0, y0, x1, y1, thick, r, g, b);
+}

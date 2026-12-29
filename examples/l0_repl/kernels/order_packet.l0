@@ -1,0 +1,17 @@
+// Unpacks a 64-bit order header bitfield and computes branchless order notional.
+// Layout: [side:1 | venue:3 | qty:20 | price:40]
+// Try: :load order_packet.l0
+//      order_notional(0x640000A2)   // price=100, qty=10, venue=1, side=0 => 1000
+bitfield OrderHeader : u64 {
+    side: 1,
+    venue: 3,
+    qty: 20,
+    price: 40
+}
+
+fn order_notional(raw: u64) -> u64 {
+    let hdr = OrderHeader(raw);
+    let active = hdr.qty > 0;
+    let notional = hdr.price * hdr.qty;
+    return if active { notional } else { 0 };
+}

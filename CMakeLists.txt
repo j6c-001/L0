@@ -18,25 +18,14 @@ target_compile_features(l0 INTERFACE cxx_std_23)
 target_link_libraries(l0 INTERFACE Threads::Threads)
 
 option(L0_BUILD_DEMO "Build the L0 demo/benchmark executable" ${PROJECT_IS_TOP_LEVEL})
+option(L0_BUILD_EXAMPLES "Build the L0 example projects" ${PROJECT_IS_TOP_LEVEL})
 
 if(L0_BUILD_DEMO)
     add_executable(LO main.cpp)
     target_link_libraries(LO PRIVATE l0::l0)
     target_compile_options(LO PRIVATE -O3 -Wall -Wextra -Wpedantic -march=native)
+endif()
 
-    add_executable(l0_quant_examples examples/quant_examples.cpp)
-    target_link_libraries(l0_quant_examples PRIVATE l0::l0)
-    target_compile_options(l0_quant_examples PRIVATE -O3 -Wall -Wextra -Wpedantic -march=native)
-
-    add_executable(l0_hft_pipelines examples/hft_pipelines.cpp)
-    target_link_libraries(l0_hft_pipelines PRIVATE l0::l0)
-    target_compile_options(l0_hft_pipelines PRIVATE -O3 -Wall -Wextra -Wpedantic -march=native)
-
-    add_executable(l0_ring_bench examples/ring_bench.cpp)
-    target_link_libraries(l0_ring_bench PRIVATE l0::l0)
-    target_compile_options(l0_ring_bench PRIVATE -O3 -Wall -Wextra -Wpedantic -march=native)
-
-    add_executable(l0_pure_hft examples/pure_l0_hft.cpp)
-    target_link_libraries(l0_pure_hft PRIVATE l0::l0)
-    target_compile_options(l0_pure_hft PRIVATE -O3 -Wall -Wextra -Wpedantic -march=native)
+if(L0_BUILD_EXAMPLES)
+    add_subdirectory(examples)
 endif()

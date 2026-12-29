@@ -1,0 +1,15 @@
+// ============================================================================
+// 06_psychedelic_cycle.l0 — Animated Living Color-Wave Palette
+// ============================================================================
+// Uses `time` directly inside the palette so the hues themselves breathe and
+// cross-fade continuously even if CYCL speed is set to 0!
+// ============================================================================
+fn color(t: f64, trap: f64, anim_t: f64, time: f64) -> (f64, f64, f64) {
+    let tau = 6.2831853;
+    // TRY: Change `time * 0.7` to `time * 2.0` for faster living hue morphing.
+    let r = 0.5 + 0.5 * fast_sin(tau * t + time * 0.70 + trap * 2.0 + anim_t * 0.0);
+    let g = 0.5 + 0.5 * fast_sin(tau * t * 1.5 - time * 0.55 + 2.094);
+    let b = 0.5 + 0.5 * fast_sin(tau * t * 2.0 + time * 0.90 + 4.188);
+
+    return (clamp(r, 0.0, 1.0), clamp(g, 0.0, 1.0), clamp(b, 0.0, 1.0));
+}

@@ -1,0 +1,28 @@
+// ============================================================================
+// 02_custom_julia.l0 — Live-Editable Cubic-Blended Julia Set
+// ============================================================================
+// Because the filename contains "julia", z starts at the pixel coordinate (cr, ci)
+// and iterates with your Right-Drag constant (kr, ki)!
+//
+// Right-Drag anywhere on the screen to morph the fractal live!
+// ============================================================================
+fn step(zr: f64, zi: f64, cr: f64, ci: f64, kr: f64, ki: f64) -> (f64, f64) {
+    let r2 = zr * zr;
+    let i2 = zi * zi;
+
+    // Quadratic z^2 + k
+    let q_r = r2 - i2 + kr;
+    let q_i = 2.0 * zr * zi + ki;
+
+    // Cubic z^3 + k
+    let c_r = zr * (r2 - 3.0 * i2) + kr;
+    let c_i = zi * (3.0 * r2 - i2) + ki;
+
+    // Blend between z^2 and z^3!
+    // TRY: Change `0.25` to `0.0` (pure quadratic Julia), `1.0` (pure cubic Julia), or `0.5` (hybrid)!
+    let blend = 0.25;
+    let nr = q_r * (1.0 - blend) + c_r * blend + cr * 0.0;
+    let ni = q_i * (1.0 - blend) + c_i * blend + ci * 0.0;
+
+    return (nr, ni);
+}

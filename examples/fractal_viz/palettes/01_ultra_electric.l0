@@ -1,0 +1,32 @@
+// ============================================================================
+// 01_ultra_electric.l0 — Electric Cosine Rainbow + Orbit-Trap Sparkles
+// ============================================================================
+// Coloring kernel evaluated into a fast 2D LUT every frame (60+ FPS!).
+// Works on ALL fractals (both AVX2 built-ins and live .l0 custom fractals).
+//
+// INPUTS:
+//   t      : 0.0 .. 1.0 smooth cyclic escape iteration index
+//   trap   : 0.0 .. 1.0 orbit-trap distance (0.0 = passed right over the X/Y axes!)
+//   anim_t : slowly advancing cycle offset (driven by CYCL slider)
+//   time   : elapsed seconds
+//
+// OUTPUTS (3-tuple): (r, g, b) in [0.0 .. 1.0]
+// ============================================================================
+fn color(t: f64, trap: f64, anim_t: f64, time: f64) -> (f64, f64, f64) {
+    let tau = 6.2831853;
+
+    // Cosine palette (IQ-style): change the phase offsets (0.0, 0.33, 0.67) to shift hues!
+    // TRY: Change `t * tau` to `t * tau * 2.0` to double the color band density.
+    let r = 0.5 + 0.5 * fast_cos(tau * (t + 0.00));
+    let g = 0.5 + 0.5 * fast_cos(tau * (t + 0.22));
+    let b = 0.5 + 0.5 * fast_cos(tau * (t + 0.55));
+
+    // Orbit-trap highlight: pixels whose orbit grazed near 0 get a crisp white-cyan sheen!
+    // TRY: Change `0.45` to `0.0` to disable orbit-trap highlights, or `1.0` for glowing veins.
+    let sheen = fast_exp(-trap * 6.0)  * 2.0;
+    return (
+        clamp(r + sheen + anim_t * 0.0 + time * 0.0, 0.0, 1.0),
+        clamp(g + sheen * 1.1, 0.0, 1.0),
+        clamp(b + sheen * 1.3, 0.0, 1.0)
+    );
+}

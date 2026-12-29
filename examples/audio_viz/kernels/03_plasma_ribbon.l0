@@ -1,0 +1,44 @@
+// ============================================================================
+// 03_plasma_ribbon.l0 — Undulating Harmonic Plasma Wave
+// ============================================================================
+// Uses thick overlapping vertical slices that drift up and down along a
+// traveling sine wave, creating a glowing liquid plasma ribbon across the screen.
+//
+// OUTPUTS: (x0, y0, x1, y1, thick, r, g, b)
+// ============================================================================
+fn viz(u: f64, mag: f64, flux: f64, peak: f64, bass: f64, time: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+
+    // Spread bands horizontally across the full widescreen width.
+    let x = -1.48 + u * 2.96;
+
+    // Two overlapping traveling waves give an organic, liquid motion.
+    // TRY: Change 10.0 and 17.0 (wave frequencies) or 3.2 (wave speed).
+    let w1 = fast_sin(u * 10.0 - time * 3.2) * (0.18 + bass * 0.30);
+    let w2 = fast_cos(u * 17.0 + time * 2.1) * (0.06 + mag * 0.14);
+    let center_y = clamp(w1 + w2, -0.78, 0.78);
+
+    // Ribbon vertical height swells with band energy and sharp flux hits.
+    // TRY: Change 0.05 to 0.01 for a razor-thin laser oscilloscope ribbon.
+    let half_h = clamp(0.05 + mag * 0.36 + flux * 0.28, 0.03, 0.75);
+
+    // Slightly tilt each slice (`x0` vs `x1`) so the ribbon looks swept by wind.
+    // TRY: Set `tilt = 0.0` for straight vertical slices, or `0.15` for dramatic diagonal shear.
+    let tilt = 0.04 * fast_cos(u * 10.0 - time * 3.2);
+    let x0 = x - tilt;
+    let y0 = center_y - half_h;
+    let x1 = x + tilt;
+    let y1 = center_y + half_h;
+
+    // Wide half-width (0.028) makes neighboring bands blend seamlessly via additive glow.
+    let thick = 0.028;
+
+    // Exponential brightness curve: quiet bands stay deep blue, loud bands ignite white-pink.
+    // TRY: Change `-2.4` to `-5.0` for much hotter, higher-contrast plasma.
+    let glow = 1.0 - fast_exp(-(mag + flux) * 2.4);
+    let r = clamp(0.18 + glow * 0.85 + flux * 0.35, 0.0, 1.0);
+    let g = clamp(0.14 + 0.72 * (0.5 + 0.5 * fast_sin(u * 8.0 + time * 2.0)) + peak * 0.18, 0.0, 1.0);
+    let b = clamp(0.62 + 0.38 * fast_cos(u * 5.0 - time * 1.5) + bass * 0.25, 0.0, 1.0);
+
+    return (x0, y0, x1, y1, thick, r, g, b);
+}

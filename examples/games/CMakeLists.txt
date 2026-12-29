@@ -1,0 +1,4 @@
+add_subdirectory(horde_survivor)
+add_subdirectory(trench_runner)
+add_subdirectory(skeleton_siege)
+add_subdirectory(boids_symphony)

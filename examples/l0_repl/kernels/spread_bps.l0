@@ -1,0 +1,9 @@
+// Branchless bid/ask spread in basis points (100x scaled) using magic-number division.
+// Try: :load spread_bps.l0
+//      spread_bps(100, 102)
+fn spread_bps(bid: u64, ask: u64) -> u64 {
+    let valid = ask >= bid;
+    let diff = if valid { ask - bid } else { 0 };
+    let mid = (bid + ask) >> 1;
+    return if mid > 0 { (diff * 10_000) / 100 } else { 0 };
+}
