@@ -43,13 +43,16 @@ template <Inst I, std::size_t NRegs, typename VecT>
     if constexpr (I.op == Op::Nop || I.op == Op::Ret) {
         // nothing
     } else if constexpr (I.op == Op::LoadImm) {
-        r[I.dst] = Ops::set1(std::bit_cast<double>(I.imm));
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::set1(std::bit_cast<double>(I.imm));
+        else r[I.dst] = Ops::set1_i(I.imm);
     } else if constexpr (I.op == Op::Mov) {
         r[I.dst] = r[I.src1];
     } else if constexpr (I.op == Op::Add) {
-        r[I.dst] = Ops::add(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::add(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::add_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Sub) {
-        r[I.dst] = Ops::sub(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::sub(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::sub_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Mul) {
         r[I.dst] = Ops::mul(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::FDiv) {
@@ -63,15 +66,19 @@ template <Inst I, std::size_t NRegs, typename VecT>
     } else if constexpr (I.op == Op::Max) {
         r[I.dst] = Ops::vmax(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Eq) {
-        r[I.dst] = Ops::cmp_eq(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::cmp_eq(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::cmp_eq_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Ne) {
-        r[I.dst] = Ops::cmp_ne(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::cmp_ne(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::cmp_ne_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Lt) {
-        r[I.dst] = Ops::cmp_lt(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::cmp_lt(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::cmp_lt_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Le) {
         r[I.dst] = Ops::cmp_le(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Gt) {
-        r[I.dst] = Ops::cmp_gt(r[I.src1], r[I.src2]);
+        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::cmp_gt(r[I.src1], r[I.src2]);
+        else r[I.dst] = Ops::cmp_gt_i(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Ge) {
         r[I.dst] = Ops::cmp_ge(r[I.src1], r[I.src2]);
     } else if constexpr (I.op == Op::Nlt) {
@@ -128,6 +135,12 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::fexp_small(r[I.src1]);
     } else if constexpr (I.op == Op::FastExpNegSmall) {
         r[I.dst] = Ops::fexp_neg_small(r[I.src1]);
+    } else if constexpr (I.op == Op::BitExtract) {
+        r[I.dst] = Ops::template bit_extract<I.src2, I.src3>(r[I.src1]);
+    } else if constexpr (I.op == Op::ToF64) {
+        r[I.dst] = Ops::u_to_f(r[I.src1]);
+    } else if constexpr (I.op == Op::ToU64) {
+        r[I.dst] = Ops::f_to_u(r[I.src1]);
     }
 }
 

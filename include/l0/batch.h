@@ -493,9 +493,14 @@ template <CompiledIR IR, typename... InFields, typename... OutFields, typename..
     std::apply([&](const auto&... f) {
         (([&] {
             using F = std::decay_t<decltype(f)>;
+            using Elem = std::remove_cv_t<std::remove_pointer_t<decltype(f.ptr)>>;
             constexpr int r = IR.find_in_field(F::name.view());
             if constexpr (r >= 0) {
-                sregs[static_cast<std::size_t>(r)] = std::bit_cast<uint64_t>(static_cast<double>(f.ptr[idx]));
+                if constexpr (std::is_integral_v<Elem>) {
+                    sregs[static_cast<std::size_t>(r)] = static_cast<uint64_t>(f.ptr[idx]);
+                } else {
+                    sregs[static_cast<std::size_t>(r)] = std::bit_cast<uint64_t>(static_cast<double>(f.ptr[idx]));
+                }
             }
         }()), ...);
     }, ins.fields);
@@ -505,10 +510,14 @@ template <CompiledIR IR, typename... InFields, typename... OutFields, typename..
     std::apply([&](const auto&... f) {
         (([&] {
             using F = std::decay_t<decltype(f)>;
+            using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
             constexpr int r = IR.find_out_field(F::name.view());
             if constexpr (r >= 0) {
-                using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
-                f.ptr[idx] = static_cast<OutElem>(std::bit_cast<double>(sregs[static_cast<std::size_t>(r)]));
+                if constexpr (std::is_integral_v<OutElem>) {
+                    f.ptr[idx] = static_cast<OutElem>(sregs[static_cast<std::size_t>(r)]);
+                } else {
+                    f.ptr[idx] = static_cast<OutElem>(std::bit_cast<double>(sregs[static_cast<std::size_t>(r)]));
+                }
             }
         }()), ...);
     }, outs.fields);
@@ -538,9 +547,14 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
         std::apply([&](const auto&... f) {
             (([&] {
                 using F = std::decay_t<decltype(f)>;
+                using Elem = std::remove_cv_t<std::remove_pointer_t<decltype(f.ptr)>>;
                 constexpr int r = IR.find_in_field(F::name.view());
                 if constexpr (r >= 0) {
-                    vregs[static_cast<std::size_t>(r)] = Ops::loadu(f.ptr + i);
+                    if constexpr (std::is_integral_v<Elem>) {
+                        vregs[static_cast<std::size_t>(r)] = Ops::loadu_bits(f.ptr + i);
+                    } else {
+                        vregs[static_cast<std::size_t>(r)] = Ops::loadu(f.ptr + i);
+                    }
                 }
             }()), ...);
         }, ins.fields);
@@ -550,9 +564,14 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
         std::apply([&](const auto&... f) {
             (([&] {
                 using F = std::decay_t<decltype(f)>;
+                using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
                 constexpr int r = IR.find_out_field(F::name.view());
                 if constexpr (r >= 0) {
-                    Ops::storeu(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
+                    if constexpr (std::is_integral_v<OutElem>) {
+                        Ops::storeu_bits(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
+                    } else {
+                        Ops::storeu(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
+                    }
                 }
             }()), ...);
         }, outs.fields);
