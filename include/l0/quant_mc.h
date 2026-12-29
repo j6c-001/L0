@@ -160,8 +160,8 @@ template <typename PayoffKernel>
     const double phi    = is_call ? 1.0 : -1.0;
 
     simd_rng<> rng(42ULL);
-    SimdVec<> zbuf{};
-    std::size_t zidx = simd_rng<>::lanes;
+    decltype(rng.next_norm()) zbuf{};
+    std::size_t zidx = zbuf.v.size();
 
     double sum = 0.0, sum2 = 0.0;
     for (int p = 0; p < pairs; ++p) {
@@ -169,7 +169,7 @@ template <typename PayoffKernel>
         double avg1 = 0.0, avg2 = 0.0;
         bool ko1 = false, ko2 = false;
         for (int t = 0; t < steps; ++t) {
-            if (zidx >= simd_rng<>::lanes) {
+            if (zidx >= zbuf.v.size()) {
                 zbuf = rng.next_norm();
                 zidx = 0;
             }
