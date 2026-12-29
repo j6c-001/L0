@@ -191,6 +191,7 @@ struct CompiledIR {
     uint16_t ret_reg2 = 0;
     uint16_t ret_reg3 = 0;
     uint16_t ret_reg4 = 0;
+    std::array<uint16_t, 8> ret_regs{};
     uint8_t ret_count = 1;
     uint16_t guard_reg = 0;
     bool has_guard = false;

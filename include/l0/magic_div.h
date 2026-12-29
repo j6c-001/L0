@@ -15,7 +15,7 @@ struct MagicDiv32 {
     uint8_t shift = 0;
     bool is_pow2 = false;
 
-    static consteval MagicDiv32 make(uint32_t d) {
+    static constexpr MagicDiv32 make(uint32_t d) {
         if (d == 0) {
             // Triggers a compile-time error in consteval context.
             throw "l0::MagicDiv32: division by zero";
@@ -57,7 +57,7 @@ struct MagicDiv64 {
     bool add_indicator = false;
     bool is_pow2 = false;
 
-    static consteval MagicDiv64 make(uint64_t d) {
+    static constexpr MagicDiv64 make(uint64_t d) {
         if (d == 0) {
             throw "l0::MagicDiv64: division by zero";
         }

@@ -238,7 +238,7 @@ struct Compiler {
                 while (cur.kind == TokKind::Comma) {
                     advance();
                     (void)parse_type();
-                    if (++n > 4) throw "l0::Compiler: tuple return supports at most 4 values";
+                    if (++n > 8) throw "l0::Compiler: tuple return supports at most 8 values";
                 }
                 expect(TokKind::RParen, "l0::Compiler: expected ')' after tuple return type");
             } else {
@@ -628,24 +628,17 @@ struct Compiler {
                 rv = parse_expr();
             }
             ir.ret_reg = rv.reg;
+            ir.ret_regs[0] = rv.reg;
             ir.ret_count = 1;
-            if (cur.kind == TokKind::Comma) {
+            while (cur.kind == TokKind::Comma) {
                 advance();
-                const ExprVal rv2 = parse_expr();
-                ir.ret_reg2 = rv2.reg;
-                ir.ret_count = 2;
-                if (cur.kind == TokKind::Comma) {
-                    advance();
-                    const ExprVal rv3 = parse_expr();
-                    ir.ret_reg3 = rv3.reg;
-                    ir.ret_count = 3;
-                    if (cur.kind == TokKind::Comma) {
-                        advance();
-                        const ExprVal rv4 = parse_expr();
-                        ir.ret_reg4 = rv4.reg;
-                        ir.ret_count = 4;
-                    }
-                }
+                if (ir.ret_count >= 8) throw "l0::Compiler: tuple return supports at most 8 values";
+                const ExprVal rvn = parse_expr();
+                ir.ret_regs[ir.ret_count] = rvn.reg;
+                if (ir.ret_count == 1) ir.ret_reg2 = rvn.reg;
+                if (ir.ret_count == 2) ir.ret_reg3 = rvn.reg;
+                if (ir.ret_count == 3) ir.ret_reg4 = rvn.reg;
+                ++ir.ret_count;
             }
             if (paren_tuple) {
                 expect(TokKind::RParen, "l0::Compiler: expected ')' after tuple return");

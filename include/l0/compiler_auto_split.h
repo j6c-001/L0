@@ -4,7 +4,7 @@
 
 namespace l0::detail {
 
-consteval void compute_auto_split(CompiledIR& ir) {
+constexpr void compute_auto_split(CompiledIR& ir) {
     const std::size_t hot_end = ir.has_fallback ? ir.fallback_pc : ir.inst_count;
     std::size_t last_expm1 = hot_end;
     for (std::size_t pc = 0; pc < hot_end; ++pc) {

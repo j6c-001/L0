@@ -17,7 +17,7 @@
 namespace l0::detail {
 
 template <typename C>
-consteval void parse_bitfield_def_ext(C& c) {
+constexpr void parse_bitfield_def_ext(C& c) {
     c.expect(TokKind::Bitfield, "l0::Compiler: expected 'bitfield'");
     if (c.bf_count >= kMaxBitfields) throw "l0::Compiler: too many bitfield definitions";
     if (c.cur.kind != TokKind::Ident) throw "l0::Compiler: expected bitfield name";
@@ -56,7 +56,7 @@ consteval void parse_bitfield_def_ext(C& c) {
 }
 
 template <typename C>
-consteval void parse_multi_let_handle_ext(C& c, FixedName<32> vname) {
+constexpr void parse_multi_let_handle_ext(C& c, FixedName<32> vname) {
     c.advance(); // consume ','
     if (c.cur.kind != TokKind::Ident) throw "l0::Compiler: expected second variable name after ','";
     const auto vname2 = FixedName<32>(c.cur.text);
@@ -95,7 +95,7 @@ consteval void parse_multi_let_handle_ext(C& c, FixedName<32> vname) {
 }
 
 template <typename C, typename VarT>
-consteval void parse_handle_stmt_call_ext(C& c, VarT& v, std::string_view member) {
+constexpr void parse_handle_stmt_call_ext(C& c, VarT& v, std::string_view member) {
     c.advance(); // consume '('
     if (v.type == ValueType::SpscTx && member == "stage") {
         const auto val = c.parse_expr();

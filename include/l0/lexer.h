@@ -108,7 +108,7 @@ struct Lexer {
         }
     }
 
-    consteval Token next() {
+    constexpr Token next() {
         skip_ws_and_comments();
         const uint16_t tok_line = line;
         const uint16_t tok_col = col;

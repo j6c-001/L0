@@ -523,13 +523,78 @@ template <CompiledIR IR, typename... InFields, typename... OutFields, typename..
     }, outs.fields);
 }
 
+#if defined(__AVX2__)
+template <CompiledIR IR, std::size_t StartPC, std::size_t Streams, typename VecT, std::size_t NRegs, std::size_t... Is>
+[[gnu::always_inline]] inline void run_straight_line_simd_multi(
+    std::array<std::array<VecT, NRegs>, Streams>& vregs,
+    std::index_sequence<Is...>) noexcept {
+    ([&]<std::size_t PC>() {
+        [&]<std::size_t... S>(std::index_sequence<S...>) {
+            (exec_inst_simd<IR.insts[StartPC + PC]>(vregs[S]), ...);
+        }(std::make_index_sequence<Streams>{});
+    }.template operator()<Is>(), ...);
+}
+
+template <CompiledIR IR, typename VecT, std::size_t NRegs, typename FieldT>
+[[gnu::always_inline]] inline void soa_load_field_simd(
+    std::array<VecT, NRegs>& vregs, int off, const FieldT& f) noexcept {
+    using Ops = detail::SimdOps<VecT>;
+    using Elem = std::remove_cv_t<std::remove_pointer_t<decltype(f.ptr)>>;
+    constexpr int r = IR.find_in_field(FieldT::name.view());
+    if constexpr (r >= 0) {
+        if constexpr (std::is_integral_v<Elem>) {
+            vregs[static_cast<std::size_t>(r)] = Ops::loadu_bits(f.ptr + off);
+        } else {
+            vregs[static_cast<std::size_t>(r)] = Ops::loadu(f.ptr + off);
+        }
+    }
+}
+
+template <CompiledIR IR, typename VecT, std::size_t NRegs, typename FieldT>
+[[gnu::always_inline]] inline void soa_store_field_simd(
+    const std::array<VecT, NRegs>& vregs, int off, const FieldT& f) noexcept {
+    using Ops = detail::SimdOps<VecT>;
+    using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
+    constexpr int r = IR.find_out_field(FieldT::name.view());
+    if constexpr (r >= 0) {
+        if constexpr (std::is_integral_v<OutElem>) {
+            Ops::storeu_bits(f.ptr + off, vregs[static_cast<std::size_t>(r)]);
+        } else {
+            Ops::storeu(f.ptr + off, vregs[static_cast<std::size_t>(r)]);
+        }
+    }
+}
+
+template <CompiledIR IR, typename VecT, std::size_t NRegs, typename... InFields, typename... Uniforms>
+[[gnu::always_inline]] inline void soa_load_stream_simd(
+    std::array<VecT, NRegs>& vregs, int off,
+    const SoaBindings<InFields...>& ins, Uniforms... uniforms) noexcept {
+    using Ops = detail::SimdOps<VecT>;
+    std::apply([&](const auto&... f) {
+        (soa_load_field_simd<IR>(vregs, off, f), ...);
+    }, ins.fields);
+    std::size_t u = 0;
+    ((vregs[IR.uniform_param_regs[u++]] = Ops::set1(static_cast<double>(uniforms))), ...);
+}
+
+template <CompiledIR IR, typename VecT, std::size_t NRegs, typename... OutFields>
+[[gnu::always_inline]] inline void soa_store_stream_simd(
+    const std::array<VecT, NRegs>& vregs, int off,
+    const SoaBindings<OutFields...>& outs) noexcept {
+    std::apply([&](const auto&... f) {
+        (soa_store_field_simd<IR>(vregs, off, f), ...);
+    }, outs.fields);
+}
+#endif
+
 } // namespace detail
 
 /// Generic SoA SIMD batch driver for `in_rec`/`out_rec` kernels.
-/// Executes `kLanes` elements per iteration in `VecT` (8-wide `SimdF32` or 4-wide `SimdF64`)
-/// and handles any trailing elements automatically via scalar execution.
-template <typename VecT, CompiledIR IR, typename... InFields, typename... OutFields, typename... Uniforms>
-requires (sizeof...(Uniforms) == IR.uniform_param_count)
+/// Executes `Streams * kLanes` elements per iteration in `VecT` (8-wide `SimdF32` or 4-wide `SimdF64`),
+/// interleaving `Streams` independent SIMD register banks per instruction to saturate CPU FMA/ALU ports
+/// (e.g. `Streams = 2` hides FMA latency on tight recurrence loops), then drains remaining vectors and scalar tail.
+template <typename VecT, std::size_t Streams = 1, CompiledIR IR, typename... InFields, typename... OutFields, typename... Uniforms>
+requires (Streams >= 1 && sizeof...(Uniforms) == IR.uniform_param_count)
 [[gnu::always_inline]] inline void run_soa(
     const Program<IR>&, int n,
     const SoaBindings<InFields...>& ins,
@@ -540,41 +605,28 @@ requires (sizeof...(Uniforms) == IR.uniform_param_count)
 #if defined(__AVX2__)
     using Ops = detail::SimdOps<VecT>;
     constexpr int kLanes = static_cast<int>(Ops::kLanes);
+    constexpr int kStride = static_cast<int>(Streams) * kLanes;
     constexpr std::size_t kHotRegs = IR.hot_reg_count > 0 ? IR.hot_reg_count : (IR.reg_count > 0 ? IR.reg_count : 1);
     constexpr std::size_t kHotEnd  = IR.has_fallback ? IR.fallback_pc : IR.inst_count;
+
+    if constexpr (Streams > 1) {
+        for (; i + kStride <= n; i += kStride) {
+            std::array<std::array<VecT, kHotRegs>, Streams> vregs;
+            for (std::size_t s = 0; s < Streams; ++s) {
+                detail::soa_load_stream_simd<IR>(vregs[s], i + static_cast<int>(s) * kLanes, ins, uniforms...);
+            }
+            detail::run_straight_line_simd_multi<IR, 0, Streams>(vregs, std::make_index_sequence<kHotEnd>{});
+            for (std::size_t s = 0; s < Streams; ++s) {
+                detail::soa_store_stream_simd<IR>(vregs[s], i + static_cast<int>(s) * kLanes, outs);
+            }
+        }
+    }
+
     for (; i + kLanes <= n; i += kLanes) {
         std::array<VecT, kHotRegs> vregs;
-        std::apply([&](const auto&... f) {
-            (([&] {
-                using F = std::decay_t<decltype(f)>;
-                using Elem = std::remove_cv_t<std::remove_pointer_t<decltype(f.ptr)>>;
-                constexpr int r = IR.find_in_field(F::name.view());
-                if constexpr (r >= 0) {
-                    if constexpr (std::is_integral_v<Elem>) {
-                        vregs[static_cast<std::size_t>(r)] = Ops::loadu_bits(f.ptr + i);
-                    } else {
-                        vregs[static_cast<std::size_t>(r)] = Ops::loadu(f.ptr + i);
-                    }
-                }
-            }()), ...);
-        }, ins.fields);
-        std::size_t u = 0;
-        ((vregs[IR.uniform_param_regs[u++]] = Ops::set1(static_cast<double>(uniforms))), ...);
+        detail::soa_load_stream_simd<IR>(vregs, i, ins, uniforms...);
         detail::run_straight_line_simd_range<IR, 0>(vregs, std::make_index_sequence<kHotEnd>{});
-        std::apply([&](const auto&... f) {
-            (([&] {
-                using F = std::decay_t<decltype(f)>;
-                using OutElem = std::remove_pointer_t<decltype(f.ptr)>;
-                constexpr int r = IR.find_out_field(F::name.view());
-                if constexpr (r >= 0) {
-                    if constexpr (std::is_integral_v<OutElem>) {
-                        Ops::storeu_bits(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
-                    } else {
-                        Ops::storeu(f.ptr + i, vregs[static_cast<std::size_t>(r)]);
-                    }
-                }
-            }()), ...);
-        }, outs.fields);
+        detail::soa_store_stream_simd<IR>(vregs, i, outs);
     }
 #endif
     for (; i < n; ++i) {
