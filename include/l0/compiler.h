@@ -89,25 +89,25 @@ struct Compiler {
     std::array<std::array<std::size_t, kMaxBreaksPerLoop>, kMaxLoopDepth> loop_breaks{};
     std::array<std::size_t, kMaxLoopDepth> loop_break_counts{};
 
-    consteval explicit Compiler(std::string_view src) : lex{src, 0, 1, 1} {
+    constexpr explicit Compiler(std::string_view src) : lex{src, 0, 1, 1} {
         cur = lex.next();
     }
 
-    consteval void advance() { cur = lex.next(); }
+    constexpr void advance() { cur = lex.next(); }
 
-    consteval void expect(TokKind k, const char* msg) {
+    constexpr void expect(TokKind k, const char* msg) {
         if (cur.kind != k) throw msg;
         advance();
     }
 
-    consteval uint16_t alloc_reg() {
+    constexpr uint16_t alloc_reg() {
         if (ir.reg_count >= kMaxRegs) {
             throw "l0::Compiler: exceeded maximum virtual register count";
         }
         return static_cast<uint16_t>(ir.reg_count++);
     }
 
-    consteval void emit(Inst inst) {
+    constexpr void emit(Inst inst) {
         if (ir.inst_count >= kMaxInsts) {
             throw "l0::Compiler: exceeded maximum IR instruction count";
         }
@@ -118,14 +118,14 @@ struct Compiler {
         ir.insts[ir.inst_count++] = inst;
     }
 
-    consteval int8_t find_bitfield(std::string_view name) const {
+    constexpr int8_t find_bitfield(std::string_view name) const {
         for (std::size_t i = 0; i < bf_count; ++i) {
             if (bitfields[i].name == name) return static_cast<int8_t>(i);
         }
         return -1;
     }
 
-    consteval BitFieldField find_bf_field(int8_t bf_idx, std::string_view fname) const {
+    constexpr BitFieldField find_bf_field(int8_t bf_idx, std::string_view fname) const {
         if (bf_idx < 0 || static_cast<std::size_t>(bf_idx) >= bf_count) {
             throw "l0::Compiler: field access on non-bitfield value";
         }
@@ -136,7 +136,7 @@ struct Compiler {
         throw "l0::Compiler: unknown bitfield member name";
     }
 
-    consteval ValueType parse_type(int8_t& out_bf_idx) {
+    constexpr ValueType parse_type(int8_t& out_bf_idx) {
         out_bf_idx = -1;
         if (cur.kind != TokKind::Ident) throw "l0::Compiler: expected type name";
         const auto sv = cur.text;
@@ -165,30 +165,30 @@ struct Compiler {
         throw "l0::Compiler: unknown type name";
     }
 
-    consteval ValueType parse_type() {
+    constexpr ValueType parse_type() {
         int8_t dummy = -1;
         return parse_type(dummy);
     }
 
-    consteval int find_var(std::string_view name) const {
+    constexpr int find_var(std::string_view name) const {
         for (int i = static_cast<int>(var_count) - 1; i >= 0; --i) {
             if (vars[static_cast<std::size_t>(i)].name == name) return i;
         }
         return -1;
     }
 
-    consteval void push_var(VarEntry v) {
+    constexpr void push_var(VarEntry v) {
         if (var_count >= vars.size()) throw "l0::Compiler: too many local variables";
         vars[var_count++] = v;
     }
 
-    consteval ExprVal emit_imm(uint64_t val, ValueType t) {
+    constexpr ExprVal emit_imm(uint64_t val, ValueType t) {
         const uint16_t r = alloc_reg();
         emit(Inst{Op::LoadImm, t, r, 0, 0, 0, val, {}});
         return ExprVal{r, t, true, val};
     }
 
-    consteval CompiledIR compile_program() {
+    constexpr CompiledIR compile_program() {
 #if L0_HAS_HANDLES
         while (cur.kind == TokKind::Bitfield) {
             parse_bitfield_def_ext(*this);
@@ -266,7 +266,7 @@ struct Compiler {
     }
 
     /// Consteval liveness analyzer for 2-stage software-pipelined 2D LUT lookups.
-    consteval void compute_lut_liveness() {
+    constexpr void compute_lut_liveness() {
         if (!ir.has_lut2d) return;
         const std::size_t hot_end = ir.has_fallback ? ir.fallback_pc : ir.inst_count;
         const std::size_t split = ir.lut_pc;
@@ -296,7 +296,7 @@ struct Compiler {
                 case Op::Nop: case Op::LoadImm: break;
                 case Op::Mov: case Op::Neg: case Op::BitNot: case Op::LogNot: case Op::Abs:
                 case Op::FastExp: case Op::FastLog: case Op::FastSqrt: case Op::FastErfc: case Op::FastSin:
-                case Op::FastCos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
+                case Op::FastCos: case Op::FastAcos: case Op::FastNormCdf: case Op::FastExpm1: case Op::FastRcp:
                 case Op::FastRsqrt: case Op::FastQroot: case Op::FastExpSmall: case Op::FastExpNegSmall:
                 case Op::OutPosRange: case Op::OutExpRange: case Op::ToF64: case Op::ToU64: case Op::Ret:
                     mark_use(ins.src1); break;
@@ -327,7 +327,7 @@ struct Compiler {
         }
     }
 
-    consteval void parse_block() {
+    constexpr void parse_block() {
         const std::size_t saved_vars = var_count;
         while (cur.kind != TokKind::RBrace && cur.kind != TokKind::Eof) {
             parse_stmt();
@@ -335,7 +335,7 @@ struct Compiler {
         var_count = saved_vars;
     }
 
-    consteval void parse_stmt() {
+    constexpr void parse_stmt() {
         if (cur.kind == TokKind::Let) {
             advance();
             bool is_mut = false;
@@ -750,12 +750,12 @@ struct Compiler {
         throw "l0::Compiler: unexpected token at start of statement";
     }
 
-    consteval ExprVal parse_expr() {
+    constexpr ExprVal parse_expr() {
         if (cur.kind == TokKind::If) return parse_branchless_if();
         return parse_bitor();
     }
 
-    consteval ExprVal parse_branchless_if() {
+    constexpr ExprVal parse_branchless_if() {
         expect(TokKind::If, "l0::Compiler: expected 'if'");
         const ExprVal cond = parse_expr();
         expect(TokKind::LBrace, "l0::Compiler: expected '{' after if condition");
@@ -776,7 +776,7 @@ struct Compiler {
         return ExprVal{dst, then_v.type, false, 0};
     }
 
-    consteval ExprVal parse_bitor() {
+    constexpr ExprVal parse_bitor() {
         ExprVal lhs = parse_bitxor();
         while (cur.kind == TokKind::Pipe) {
             advance();
@@ -787,7 +787,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_bitxor() {
+    constexpr ExprVal parse_bitxor() {
         ExprVal lhs = parse_bitand();
         while (cur.kind == TokKind::Caret) {
             advance();
@@ -798,7 +798,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_bitand() {
+    constexpr ExprVal parse_bitand() {
         ExprVal lhs = parse_cmp();
         while (cur.kind == TokKind::Amp) {
             advance();
@@ -809,7 +809,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_cmp() {
+    constexpr ExprVal parse_cmp() {
         ExprVal lhs = parse_shift();
         while (cur.kind == TokKind::EqEq || cur.kind == TokKind::BangEq ||
                cur.kind == TokKind::Lt   || cur.kind == TokKind::Le ||
@@ -864,7 +864,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_shift() {
+    constexpr ExprVal parse_shift() {
         ExprVal lhs = parse_add();
         while (cur.kind == TokKind::Shl || cur.kind == TokKind::Shr) {
             const TokKind opk = cur.kind;
@@ -887,7 +887,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_add() {
+    constexpr ExprVal parse_add() {
         ExprVal lhs = parse_mul();
         while (cur.kind == TokKind::Plus || cur.kind == TokKind::Minus) {
             const TokKind opk = cur.kind;
@@ -911,7 +911,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_mul() {
+    constexpr ExprVal parse_mul() {
         ExprVal lhs = parse_unary();
         while (cur.kind == TokKind::Star || cur.kind == TokKind::Slash || cur.kind == TokKind::Percent) {
             const TokKind opk = cur.kind;
@@ -971,7 +971,7 @@ struct Compiler {
         return lhs;
     }
 
-    consteval ExprVal parse_unary() {
+    constexpr ExprVal parse_unary() {
         if (cur.kind == TokKind::Minus) {
             advance();
             const ExprVal v = parse_unary();
@@ -1012,7 +1012,7 @@ struct Compiler {
         return parse_primary();
     }
 
-    consteval ExprVal parse_primary() {
+    constexpr ExprVal parse_primary() {
         if (cur.kind == TokKind::If)    return parse_branchless_if();
         if (cur.kind == TokKind::Int)   { const uint64_t v = cur.int_val; advance(); return emit_imm(v, ValueType::U64); }
         if (cur.kind == TokKind::Float) { const uint64_t v = cur.int_val; advance(); return emit_imm(v, ValueType::F64); }
@@ -1071,6 +1071,7 @@ struct Compiler {
                 }
                 if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
                     name == "fast_erfc" || name == "fast_sin" || name == "fast_cos" ||
+                    name == "fast_acos" ||
                     name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
                     name == "fast_rsqrt" || name == "fast_qroot" ||
                     name == "fast_exp_small" || name == "fast_exp_neg_small") {
@@ -1082,6 +1083,7 @@ struct Compiler {
                     if (name == "fast_erfc")          op = Op::FastErfc;
                     if (name == "fast_sin")           op = Op::FastSin;
                     if (name == "fast_cos")           op = Op::FastCos;
+                    if (name == "fast_acos")          op = Op::FastAcos;
                     if (name == "fast_norm_cdf")      op = Op::FastNormCdf;
                     if (name == "fast_expm1")         op = Op::FastExpm1;
                     if (name == "fast_rcp")           op = Op::FastRcp;
@@ -1090,6 +1092,13 @@ struct Compiler {
                     if (name == "fast_exp_small")     op = Op::FastExpSmall;
                     if (name == "fast_exp_neg_small") op = Op::FastExpNegSmall;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
+                    return ExprVal{dst, ValueType::F64, false, 0};
+                }
+                if (name == "fast_atan2") {
+                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l0::Compiler: expected ',' in fast_atan2");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l0::Compiler: expected ')' after fast_atan2");
+                    const uint16_t dst = alloc_reg();
+                    emit(Inst{Op::FastAtan2, ValueType::F64, dst, y.reg, x.reg, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
                 if (name == "out_of_pos_range") {
@@ -1215,7 +1224,7 @@ struct Compiler {
     }
 };
 
-consteval CompiledIR compile_ir(std::string_view src) {
+constexpr CompiledIR compile_ir(std::string_view src) {
     Compiler c(src);
     return c.compile_program();
 }
@@ -1345,6 +1354,11 @@ template <Inst I, std::size_t NRegs>
     } else if constexpr (I.op == Op::FastExpm1) {
         r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_expm1(std::bit_cast<double>(r[I.src1])));
 #endif
+    } else if constexpr (I.op == Op::FastAcos) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_acos(std::bit_cast<double>(r[I.src1])));
+    } else if constexpr (I.op == Op::FastAtan2) {
+        r[I.dst] = std::bit_cast<uint64_t>(l0::quant::fast_atan2(
+            std::bit_cast<double>(r[I.src1]), std::bit_cast<double>(r[I.src2])));
     } else if constexpr (I.op == Op::FastRcp) {
         r[I.dst] = std::bit_cast<uint64_t>(1.0 / std::bit_cast<double>(r[I.src1]));
     } else if constexpr (I.op == Op::FastRsqrt) {
@@ -1476,6 +1490,8 @@ consteval auto extract_fallback_insts() noexcept {
             case Op::FastLog:     setf(ins.dst, l0::quant::fast_log(f64(ins.src1))); break;
             case Op::FastSqrt:    setf(ins.dst, l0::quant::fast_sqrt(f64(ins.src1))); break;
             case Op::FastErfc:    setf(ins.dst, l0::quant::fast_erfc(f64(ins.src1))); break;
+            case Op::FastAcos:    setf(ins.dst, l0::quant::fast_acos(f64(ins.src1))); break;
+            case Op::FastAtan2:   setf(ins.dst, l0::quant::fast_atan2(f64(ins.src1), f64(ins.src2))); break;
 #if L0_HAS_QUANT_EXTRA
             case Op::FastNormCdf: setf(ins.dst, l0::quant::fast_norm_cdf(f64(ins.src1))); break;
             case Op::FastExpm1:   setf(ins.dst, l0::quant::fast_expm1(f64(ins.src1))); break;
@@ -1604,20 +1620,24 @@ consteval auto compile() {
     return Program<compiled>{};
 }
 
-template <CompiledIR IR>
-consteval AuditReport audit(const Program<IR>&) noexcept {
+[[nodiscard]] constexpr AuditReport audit(const CompiledIR& ir) noexcept {
     AuditReport r{};
-    r.instrs = static_cast<uint16_t>(IR.inst_count);
-    r.regs = static_cast<uint16_t>(IR.reg_count);
+    r.instrs = static_cast<uint16_t>(ir.inst_count);
+    r.regs = static_cast<uint16_t>(ir.reg_count);
     r.branches = 0;
     r.idivs = 0;
-    r.magic_divs = static_cast<uint16_t>(IR.magic_divs_emitted);
-    r.selects = static_cast<uint16_t>(IR.selects_emitted);
-    r.const_folds = static_cast<uint16_t>(IR.const_folds);
-    r.unrolled_iters = static_cast<uint16_t>(IR.unrolled_iters);
-    r.split_pc = IR.split_pc;
-    r.live_split_regs = IR.live_split_count;
+    r.magic_divs = static_cast<uint16_t>(ir.magic_divs_emitted);
+    r.selects = static_cast<uint16_t>(ir.selects_emitted);
+    r.const_folds = static_cast<uint16_t>(ir.const_folds);
+    r.unrolled_iters = static_cast<uint16_t>(ir.unrolled_iters);
+    r.split_pc = ir.split_pc;
+    r.live_split_regs = ir.live_split_count;
     return r;
+}
+
+template <CompiledIR IR>
+consteval AuditReport audit(const Program<IR>&) noexcept {
+    return audit(IR);
 }
 
 } // namespace l0

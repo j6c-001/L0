@@ -105,6 +105,45 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     return std::erfc(x);
 }
 
+/// Branchless minimax fast_acos(x) on [-1, 1] (< 2e-7 max error, zero libm acos calls).
+[[gnu::always_inline]] inline double fast_acos(double x) noexcept {
+    const double xc = x > 1.0 ? 1.0 : (x < -1.0 ? -1.0 : x);
+    const double ax = xc < 0.0 ? -xc : xc;
+    double p = -0.0012624911;
+    p = std::fma(p, ax,  0.0066700901);
+    p = std::fma(p, ax, -0.0170881256);
+    p = std::fma(p, ax,  0.0308918810);
+    p = std::fma(p, ax, -0.0501743046);
+    p = std::fma(p, ax,  0.0889789874);
+    p = std::fma(p, ax, -0.2145988016);
+    p = std::fma(p, ax,  1.5707963050);
+    const double res = p * fast_sqrt(1.0 - ax);
+    return (xc < 0.0) ? (3.14159265358979323846 - res) : res;
+}
+
+/// Branchless octant-reduced minimax fast_atan2(y, x) (< 2e-7 max error, zero libm atan2 calls).
+[[gnu::always_inline]] inline double fast_atan2(double y, double x) noexcept {
+    const double ax = x < 0.0 ? -x : x;
+    const double ay = y < 0.0 ? -y : y;
+    const double mn = ax < ay ? ax : ay;
+    const double mx = ax > ay ? ax : ay;
+    const double t  = mn / (mx > 1e-30 ? mx : 1e-30);
+    const double t2 = t * t;
+    double p =  0.0028662257;
+    p = std::fma(p, t2, -0.0161657367);
+    p = std::fma(p, t2,  0.0429096138);
+    p = std::fma(p, t2, -0.0752896400);
+    p = std::fma(p, t2,  0.1065626393);
+    p = std::fma(p, t2, -0.1420889944);
+    p = std::fma(p, t2,  0.1999355085);
+    p = std::fma(p, t2, -0.3333314528);
+    p = std::fma(p, t2,  1.0);
+    double r = t * p;
+    if (ay > ax) r = 1.57079632679489661923 - r;
+    if (x < 0.0) r = 3.14159265358979323846 - r;
+    return (y < 0.0) ? -r : r;
+}
+
 } // namespace l0::quant
 
 #if __has_include(<l0/quant_extra.h>)

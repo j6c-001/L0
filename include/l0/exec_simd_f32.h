@@ -53,6 +53,10 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fexp(SimdF32 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 flog(SimdF32 a) noexcept { return {l0::quant::fast_log_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fsqrt(SimdF32 a) noexcept { return {l0::quant::fast_sqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fsin(SimdF32 a) noexcept { return {l0::quant::fast_sin_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fcos(SimdF32 a) noexcept { return {l0::quant::fast_cos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 facos(SimdF32 a) noexcept { return {l0::quant::fast_acos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fatan2(SimdF32 y, SimdF32 x) noexcept { return {l0::quant::fast_atan2_v(y.v, x.v)}; }
     [[gnu::always_inline]] static SimdF32 fncdf(SimdF32 a) noexcept { return {l0::quant::fast_norm_cdf_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fexpm1(SimdF32 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l0::quant::fast_rcp_v(a.v)}; }

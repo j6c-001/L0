@@ -93,6 +93,8 @@ enum class Op : uint8_t {
     FastErfc,
     FastSin,
     FastCos,
+    FastAcos,
+    FastAtan2,
     FastNormCdf,
     FastExpm1,
     FastRcp,

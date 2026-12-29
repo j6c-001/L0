@@ -69,6 +69,10 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 fexp(SimdF64 a) noexcept { return {l0::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 flog(SimdF64 a) noexcept { return {l0::quant::fast_log_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fsqrt(SimdF64 a) noexcept { return {l0::quant::fast_sqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fsin(SimdF64 a) noexcept { return {l0::quant::fast_sin_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fcos(SimdF64 a) noexcept { return {l0::quant::fast_cos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 facos(SimdF64 a) noexcept { return {l0::quant::fast_acos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fatan2(SimdF64 y, SimdF64 x) noexcept { return {l0::quant::fast_atan2_v(y.v, x.v)}; }
 #if L0_HAS_QUANT_F64_EXTRA
     [[gnu::always_inline]] static SimdF64 fncdf(SimdF64 a) noexcept { return {l0::quant::fast_norm_cdf_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fexpm1(SimdF64 a) noexcept { return {l0::quant::fast_expm1_v(a.v)}; }
