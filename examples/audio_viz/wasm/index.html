@@ -43,6 +43,7 @@
     <span class="brand">L0 WASM</span>
     <a href="../">L0 Studio</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
+    <a href="../game_of_life/">Game of Life</a>
     <a href="../audio_viz/" class="active">Audio Viz</a>
     <a href="../fractal_viz/">Fractal Viz</a>
     <a href="../trench_runner/">Trench Runner</a>
@@ -54,8 +55,8 @@
     <input id="audioFile" type="file" accept="audio/*" style="display:none">
     <button id="btnAudioFile">Load MP3/WAV</button>
     <select id="kernSel"></select>
-    <label style="font-size:11px;color:var(--muted)">Gain <input id="gain" type="range" min="0.4" max="3.0" step="0.05" value="1.35" style="width:72px;vertical-align:middle"></label>
-    <label style="font-size:11px;color:var(--muted)">Smooth <input id="smooth" type="range" min="0.1" max="0.92" step="0.02" value="0.72" style="width:72px;vertical-align:middle"></label>
+    <label style="font-size:11px;color:var(--muted)">Gain <input id="gain" type="range" min="0.4" max="2.5" step="0.05" value="0.95" style="width:72px;vertical-align:middle"></label>
+    <label style="font-size:11px;color:var(--muted)">Smooth <input id="smooth" type="range" min="0.4" max="0.97" step="0.01" value="0.88" style="width:72px;vertical-align:middle"></label>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
     <button id="btnEdit">Live Edit .l0</button>
@@ -83,7 +84,7 @@ function ensureAudio() {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     analyser = actx.createAnalyser();
     analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.35;
+    analyser.smoothingTimeConstant = 0.86;
     freqData = new Uint8Array(analyser.frequencyBinCount);
   }
   if (actx.state === 'suspended') actx.resume();
@@ -103,40 +104,43 @@ function startSynth() {
   playingSynth = true;
   $('btnSynth').textContent = 'Stop Synth';
   let step = 0;
-  const notes = [55, 55, 65.41, 73.42, 55, 82.41, 73.42, 65.41];
-  const arp = [220, 261.63, 329.63, 392, 440, 392, 329.63, 261.63];
+  const bassNotes = [55, 55, 65.41, 73.42, 65.41, 55, 49.0, 55];
+  const padNotes  = [220, 261.63, 329.63, 293.66, 261.63, 329.63, 392.0, 329.63];
   synthTimer = setInterval(() => {
     if (!playingSynth || !actx) return;
     const now = actx.currentTime;
-    // Kick on every 2 steps
-    if (step % 2 === 0) {
+    // Soft warm sub-pulse every 4 steps
+    if (step % 4 === 0) {
       const o = actx.createOscillator(), g = actx.createGain();
       o.type = 'sine';
-      o.frequency.setValueAtTime(145, now);
-      o.frequency.exponentialRampToValueAtTime(38, now + 0.14);
-      g.gain.setValueAtTime(0.65, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o.frequency.setValueAtTime(92, now);
+      o.frequency.exponentialRampToValueAtTime(46, now + 0.38);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.32, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
       o.connect(g); g.connect(analyser); g.connect(actx.destination);
-      o.start(now); o.stop(now + 0.23);
+      o.start(now); o.stop(now + 0.58);
     }
-    // Bassline + bright arp
+    // Warm sine bass + gentle triangle shimmer
     const bo = actx.createOscillator(), bg = actx.createGain();
-    bo.type = 'sawtooth';
-    bo.frequency.setValueAtTime(notes[step % notes.length], now);
-    bg.gain.setValueAtTime(0.18, now);
-    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    bo.type = 'sine';
+    bo.frequency.setValueAtTime(bassNotes[step % bassNotes.length], now);
+    bg.gain.setValueAtTime(0.001, now);
+    bg.gain.linearRampToValueAtTime(0.14, now + 0.06);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
     bo.connect(bg); bg.connect(analyser); bg.connect(actx.destination);
-    bo.start(now); bo.stop(now + 0.17);
+    bo.start(now); bo.stop(now + 0.48);
 
     const ao = actx.createOscillator(), ag = actx.createGain();
     ao.type = 'triangle';
-    ao.frequency.setValueAtTime(arp[step % arp.length] * (step % 16 >= 8 ? 1.5 : 1.0), now);
-    ag.gain.setValueAtTime(0.14, now);
-    ag.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    ao.frequency.setValueAtTime(padNotes[step % padNotes.length], now);
+    ag.gain.setValueAtTime(0.001, now);
+    ag.gain.linearRampToValueAtTime(0.09, now + 0.08);
+    ag.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
     ao.connect(ag); ag.connect(analyser); ag.connect(actx.destination);
-    ao.start(now); ao.stop(now + 0.15);
+    ao.start(now); ao.stop(now + 0.55);
     step++;
-  }, 145);
+  }, 320);
 }
 
 $('btnSynth').onclick = startSynth;
@@ -196,7 +200,7 @@ function frame(now) {
   } else {
     for (let b = 0; b < 64; b++) {
       const u = b / 63;
-      mags[b] = 0.22 + 0.18 * Math.sin(u * 8 - tSec * 2.5) * Math.cos(u * 3 + tSec * 1.3);
+      mags[b] = 0.22 + 0.14 * Math.sin(u * 6 - tSec * 0.85) * Math.cos(u * 2.5 + tSec * 0.45);
     }
   }
 
@@ -207,7 +211,7 @@ function frame(now) {
   const ctx = cv.getContext('2d');
   const w = cv.width, h = cv.height, aspect = w / Math.max(h, 1);
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = '#060811';
+  ctx.fillStyle = 'rgba(6, 8, 17, 0.24)';
   ctx.fillRect(0, 0, w, h);
 
   ctx.globalCompositeOperation = 'lighter';

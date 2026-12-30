@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>L0 Game of Life — 64-Cell SWAR Bitboard (WASM)</title>
+<style>
+  :root { --bg:#070a12; --panel:#101622; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:42px auto 1fr; height:100vh; height:100dvh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 12px; background:#0b1018; border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  nav::-webkit-scrollbar { display:none; }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:6px; font-size:14px; flex-shrink:0; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; flex-shrink:0; }
+  nav a:hover { color:#fff; background:#182232; }
+  nav a.active { color:#fff; background:#0284c7; font-weight:600; }
+  .bar { display:flex; align-items:center; gap:7px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  select, button, input[type=range] { background:#182130; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  button.primary { background:#0284c7; border-color:#0ea5e9; color:#fff; font-weight:600; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); font-family:ui-monospace,monospace; }
+  .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
+  .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
+  .stage { display:grid; grid-template-columns:1fr 0px; min-height:0; transition:grid-template-columns .18s; }
+  .stage.editing { grid-template-columns:1fr 420px; }
+  .canvas-wrap { position:relative; min-height:0; background:#070a12; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none; -webkit-user-select:none; overflow:hidden; }
+  canvas { width:100%; height:100%; object-fit:contain; image-rendering:pixelated; touch-action:none; cursor:crosshair; }
+  .hud { position:absolute; top:10px; left:12px; right:12px; max-width:max-content; background:rgba(7,10,18,.82); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font:11.5px ui-monospace,monospace; color:#e2e8f0; pointer-events:none; }
+  .hud b { color:var(--accent); }
+  .editor-pane { display:flex; flex-direction:column; border-left:1px solid var(--border); background:#0d1117; overflow:hidden; }
+  .ed-bar { display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--border); font-size:12px; }
+  textarea { flex:1; border:none; outline:none; resize:none; padding:12px; background:#0d1117; color:#e6edf3; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; tab-size:4; white-space:pre; overflow:auto; }
+  @media (max-width:768px) {
+    .stage { grid-template-columns:1fr; grid-template-rows:1fr 0px; transition:none; }
+    .stage.editing { grid-template-columns:1fr; grid-template-rows:1fr 46%; }
+    .editor-pane { border-left:none; border-top:1px solid var(--border); }
+    .hud { font-size:10.5px; padding:5px 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav>
+    <span class="brand">L0 WASM</span>
+    <a href="../">L0 Studio</a>
+    <a href="../itch_pipeline/">ITCH Pipeline</a>
+    <a href="../game_of_life/" class="active">Game of Life</a>
+    <a href="../audio_viz/">Audio Viz</a>
+    <a href="../fractal_viz/">Fractal Viz</a>
+    <a href="../trench_runner/">Trench Runner</a>
+    <a href="../horde_survivor/">Horde Survivor</a>
+  </nav>
+
+  <div class="bar">
+    <button id="btnRun" class="primary">Pause</button>
+    <button id="btnStep">Step +1</button>
+    <select id="ruleSel">
+      <option value="0">L0 64-bit SWAR: Conway (B3/S23)</option>
+      <option value="1">L0 64-bit SWAR: HighLife (B36/S23)</option>
+      <option value="2">L0 64-bit SWAR: Seeds (B2/S)</option>
+      <option value="3">Live .l0 Custom Rule (SWAR LUT)</option>
+    </select>
+    <select id="toolSel" title="Tap or drag on canvas">
+      <option value="0">Brush: Draw 3×3</option>
+      <option value="1">Stamp: Glider</option>
+      <option value="2">Stamp: Gosper Gun</option>
+      <option value="3">Stamp: Pulsar</option>
+      <option value="4">Stamp: R-Pentomino</option>
+      <option value="5">Stamp: Acorn</option>
+      <option value="6">Brush: Erase</option>
+    </select>
+    <select id="seedSel">
+      <option value="0">Scene: Guns + Pulsar</option>
+      <option value="1">Scene: Random Soup</option>
+      <option value="2">Scene: Acorn</option>
+      <option value="3">Scene: Center Cluster</option>
+    </select>
+    <button id="btnClear">Clear</button>
+    <label style="font-size:11px;color:var(--muted)">Turbo <input id="turbo" type="range" min="1" max="32" step="1" value="1" style="width:74px;vertical-align:middle"><span id="vTurbo">1×</span></label>
+    <span style="flex:1"></span>
+    <button id="btnEdit">Edit .l0 Rule</button>
+  </div>
+
+  <div id="stage" class="stage">
+    <div id="wrap" class="canvas-wrap">
+      <canvas id="cv" width="512" height="256"></canvas>
+      <div id="hud" class="hud">Loading L0 64-bit SWAR WASM...</div>
+    </div>
+    <div class="editor-pane">
+      <div class="ed-bar">
+        <strong>Live .l0 Rule (baked to 64-bit SWAR)</strong>
+        <span style="flex:1"></span>
+        <span id="edStatus" class="badge ok">OK</span>
+      </div>
+      <textarea id="ed" spellcheck="false"></textarea>
+    </div>
+  </div>
+</div>
+
+<script src="game_of_life.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d');
+let mod = null, W = 512, H = 256, running = true, singleStep = false;
+let lastT = performance.now(), fps = 60, mcells = 0;
+
+$('btnRun').onclick = () => { running = !running; $('btnRun').textContent = running ? 'Pause' : 'Play'; };
+$('btnStep').onclick = () => { running = false; $('btnRun').textContent = 'Play'; singleStep = true; };
+$('btnClear').onclick = () => { if (mod) mod.ccall('life_clear', null, [], []); };
+$('btnEdit').onclick = () => {
+  $('stage').classList.toggle('editing');
+  if ($('stage').classList.contains('editing')) $('ruleSel').value = '3';
+};
+$('seedSel').onchange = () => { if (mod) mod.ccall('life_seed_preset', null, ['number'], [parseInt($('seedSel').value, 10)]); };
+$('turbo').oninput = () => { $('vTurbo').textContent = $('turbo').value + '×'; };
+
+// Pointer / 1-finger touch painting & stamping (works identically on phone & desktop)
+let drawing = false;
+function canvasToCell(clientX, clientY) {
+  const r = cv.getBoundingClientRect();
+  const scale = Math.min(r.width / W, r.height / H);
+  const ox = r.left + (r.width - W * scale) * 0.5;
+  const oy = r.top + (r.height - H * scale) * 0.5;
+  return [Math.floor((clientX - ox) / scale), Math.floor((clientY - oy) / scale)];
+}
+function applyTool(clientX, clientY, isDrag) {
+  if (!mod) return;
+  const tool = parseInt($('toolSel').value, 10);
+  if (isDrag && tool !== 0 && tool !== 6) return; // stamps fire once per tap
+  const [x, y] = canvasToCell(clientX, clientY);
+  if (x >= 0 && x < W && y >= 0 && y < H) mod.ccall('life_stamp', null, ['number','number','number'], [tool, x, y]);
+}
+cv.addEventListener('pointerdown', e => { drawing = true; cv.setPointerCapture(e.pointerId); applyTool(e.clientX, e.clientY, false); });
+cv.addEventListener('pointermove', e => { if (drawing) applyTool(e.clientX, e.clientY, true); });
+cv.addEventListener('pointerup', () => { drawing = false; });
+cv.addEventListener('pointercancel', () => { drawing = false; });
+
+let cTimer = null;
+$('ed').addEventListener('input', () => {
+  clearTimeout(cTimer);
+  cTimer = setTimeout(() => {
+    if (!mod) return;
+    const st = mod.ccall('life_compile_rule', 'string', ['string'], [$('ed').value]);
+    $('edStatus').textContent = st;
+    $('edStatus').className = 'badge ' + (st === 'OK' ? 'ok' : 'err');
+    if (st === 'OK') $('ruleSel').value = '3';
+  }, 140);
+});
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastT) * 0.001, 0.1);
+  lastT = now;
+  fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
+  if (!mod) return;
+
+  const mode = parseInt($('ruleSel').value, 10);
+  const steps = running ? parseInt($('turbo').value, 10) : (singleStep ? 1 : 0);
+  singleStep = false;
+
+  const t0 = performance.now();
+  const ptr = mod.ccall('life_step_and_render', 'number', ['number','number'], [mode, steps]);
+  const simMs = Math.max(performance.now() - t0, 0.01);
+
+  const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, W * H * 4), W, H);
+  ctx.putImageData(img, 0, 0);
+
+  if (steps > 0) {
+    const instMcells = (W * H * steps) / (simMs * 1000.0);
+    mcells = mcells ? (mcells * 0.85 + instMcells * 0.15) : instMcells;
+  }
+  const gen = mod.ccall('life_generation', 'number', [], []);
+  const pop = mod.ccall('life_popcount', 'number', [], []);
+  $('hud').innerHTML = `<b>L0 64-bit SWAR</b> (0 br) · Gen ${gen} · Pop ${pop} · <b>${mcells.toFixed(0)} Mcells/s</b> WASM (Native: <b>11.3 Bcells/s</b>) · ${fps.toFixed(0)} FPS`;
+}
+
+createGameOfLife().then(m => {
+  mod = m;
+  W = mod.ccall('life_width', 'number', [], []);
+  H = mod.ccall('life_height', 'number', [], []);
+  cv.width = W; cv.height = H;
+  $('ed').value = mod.ccall('life_default_rule', 'string', [], []);
+  mod.ccall('life_seed_preset', null, ['number'], [0]);
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>

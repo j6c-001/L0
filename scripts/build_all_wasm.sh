@@ -56,7 +56,7 @@ em++ "${COMMON_FLAGS[@]}" \
     -o "${DOCS}/horde_survivor/horde_survivor.js"
 cp "${REPO_ROOT}/examples/games/horde_survivor/wasm/index.html" "${DOCS}/horde_survivor/index.html"
 
-echo "=== [6/6] ITCH 5.0 Pipeline ==="
+echo "=== [6/7] ITCH 5.0 Pipeline ==="
 mkdir -p "${DOCS}/itch_pipeline"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/itch_pipeline/wasm/wasm_bridge.cpp" \
@@ -65,6 +65,16 @@ em++ "${COMMON_FLAGS[@]}" \
     -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
     -o "${DOCS}/itch_pipeline/itch_pipeline.js"
 cp "${REPO_ROOT}/examples/itch_pipeline/wasm/index.html" "${DOCS}/itch_pipeline/index.html"
+
+echo "=== [7/7] Game of Life (64-bit SWAR) ==="
+mkdir -p "${DOCS}/game_of_life"
+em++ "${COMMON_FLAGS[@]}" \
+    "${REPO_ROOT}/examples/game_of_life/wasm/wasm_bridge.cpp" \
+    -s EXPORT_NAME="createGameOfLife" \
+    -s EXPORTED_FUNCTIONS='["_life_width","_life_height","_life_generation","_life_popcount","_life_default_rule","_life_clear","_life_seed_preset","_life_stamp","_life_compile_rule","_life_step_and_render"]' \
+    -s EXPORTED_RUNTIME_METHODS='["ccall","HEAPU8"]' \
+    -o "${DOCS}/game_of_life/game_of_life.js"
+cp "${REPO_ROOT}/examples/game_of_life/wasm/index.html" "${DOCS}/game_of_life/index.html"
 
 echo "=== Summary ==="
 du -sh "${DOCS}" "${DOCS}"/*
