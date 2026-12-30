@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L0 ITCH 5.0 Pipeline — Follow One 36-Byte Market-Data Message (WASM)</title>
+<title>L0 ITCH 5.0 &amp; Options Quant Pipeline — Follow One 36-Byte Message (WASM)</title>
 <style>
   :root {
     --bg:#080b12; --panel:#101622; --panel2:#151d2d; --border:#243044;
@@ -25,34 +25,42 @@
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
   button.primary { background:#0284c7; border-color:#0ea5e9; color:#fff; font-weight:600; }
   button.active { background:#0f766e; border-color:#14b8a6; color:#fff; font-weight:600; }
-  .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); font-family:ui-monospace,monospace; }
+  .badge { font-size:10.5px; padding:2px 7px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); font-family:ui-monospace,monospace; white-space:nowrap; }
   .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
   .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
   .badge.warn { color:var(--amber); border-color:#78350f; background:#291906; }
+  .badge.l0 { color:#7dd3fc; border-color:#0369a1; background:#082f49; font-weight:700; }
+  .badge.cpp { color:#cbd5e1; border-color:#334155; background:#1e293b; }
 
   .stage { display:grid; grid-template-columns:1fr 0px; min-height:0; transition:grid-template-columns .18s; }
   .stage.editing { grid-template-columns:1fr 440px; }
   .main-scroll { overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px; min-height:0; -webkit-overflow-scrolling:touch; }
 
-  /* 8-Stop Pipeline Strip */
-  .pipe-wrap { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
-  .pipe-row { display:flex; align-items:center; gap:4px; overflow-x:auto; padding-bottom:6px; -webkit-overflow-scrolling:touch; }
-  .stop-pill { flex:1; min-width:96px; padding:6px 8px; border-radius:7px; border:1px solid var(--border); background:var(--panel2); cursor:pointer; text-align:left; transition:border-color .15s, background .15s; }
+  /* 8-Stop Pipeline Strip + Plain-English Narrative */
+  .pipe-wrap { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+  .pipe-row { display:flex; align-items:center; gap:4px; overflow-x:auto; padding-bottom:2px; -webkit-overflow-scrolling:touch; }
+  .stop-pill { flex:1; min-width:106px; padding:6px 8px; border-radius:7px; border:1px solid var(--border); background:var(--panel2); cursor:pointer; text-align:left; transition:border-color .15s, background .15s; }
   .stop-pill:hover { border-color:var(--accent); }
-  .stop-pill.active { border-color:var(--accent); background:#11263d; box-shadow:0 0 0 1px rgba(56,189,248,.4); }
+  .stop-pill.active { border-color:var(--accent); background:#11263d; box-shadow:0 0 0 1px rgba(56,189,248,.45); }
+  .stop-pill .top { display:flex; align-items:center; justify-content:space-between; gap:4px; }
   .stop-pill .num { font:700 10px ui-monospace,monospace; color:var(--accent); }
-  .stop-pill .nm { font-size:11.5px; font-weight:600; color:#e6edf3; white-space:nowrap; }
+  .stop-pill .tag { font:700 9px ui-monospace,monospace; padding:1px 5px; border-radius:4px; background:#082f49; color:#7dd3fc; border:1px solid #0369a1; }
+  .stop-pill .tag.cpp { background:#1e293b; color:#94a3b8; border-color:#334155; }
+  .stop-pill .nm { font-size:11.5px; font-weight:600; color:#e6edf3; white-space:nowrap; margin-top:2px; }
   .stop-pill .sub { font:10px ui-monospace,monospace; color:var(--muted); white-space:nowrap; }
   .arrow { color:#475569; font-weight:700; flex-shrink:0; }
-  .cpu-bar { margin-top:4px; padding:6px 10px; border-radius:6px; border:1px dashed #334155; background:#0b111c; display:flex; align-items:center; gap:10px; flex-wrap:wrap; font:11.5px ui-monospace,monospace; color:#cbd5e1; }
+
+  .narrative { display:flex; align-items:center; gap:10px; justify-content:space-between; flex-wrap:wrap; padding:8px 12px; border-radius:8px; background:#0b1524; border:1px solid #1e3a5f; font-size:12.5px; color:#e2e8f0; }
+  .narrative .step-lbl { font:700 11px ui-monospace,monospace; color:var(--amber); text-transform:uppercase; margin-right:6px; }
+  .cpu-bar { padding:6px 10px; border-radius:6px; border:1px dashed #334155; background:#0b111c; display:flex; align-items:center; gap:10px; flex-wrap:wrap; font:11px ui-monospace,monospace; color:#cbd5e1; }
   .cpu-bar strong { color:var(--amber); }
 
   /* Hardware Cards Grid */
   .grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
   .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:8px; }
-  .card.hl { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,189,248,.35); }
-  .card-hdr { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
-  .card-title { font-weight:700; font-size:13px; color:#f1f5f9; }
+  .card.hl { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,189,248,.4); }
+  .card-hdr { display:flex; align-items:center; gap:6px; justify-content:space-between; flex-wrap:wrap; }
+  .card-title { font-weight:700; font-size:13px; color:#f1f5f9; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
   .dim { color:var(--muted); font-size:11.5px; }
 
@@ -69,7 +77,7 @@
   .f-qty  { background:#451a03; color:#fde68a; border-color:#b45309; }
   .f-sym  { background:#3b0764; color:#f5d0fe; border-color:#86198f; }
   .f-px   { background:#0c4a6e; color:#bae6fd; border-color:#0284c7; }
-  .kv-row { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:6px; font:11.5px ui-monospace,monospace; }
+  .kv-row { display:grid; grid-template-columns:repeat(auto-fill, minmax(115px, 1fr)); gap:6px; font:11.5px ui-monospace,monospace; }
   .kv { background:#0b101a; border:1px solid #1e293b; border-radius:6px; padding:5px 7px; }
   .kv .k { font-size:10px; color:var(--muted); display:block; }
   .kv .v { color:#f8fafc; font-weight:600; }
@@ -94,20 +102,20 @@
   .pcell.cur { outline:2px solid var(--amber); z-index:2; }
 
   /* Stop 7: SPSC Ring */
-  .ring-wrap { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-  .ring-cells { display:grid; grid-template-columns:repeat(8, minmax(0, 1fr)); gap:4px; flex:1; min-width:200px; }
+  .ring-cells { display:grid; grid-template-columns:repeat(8, minmax(0, 1fr)); gap:4px; }
   .rcell { padding:6px 2px; border-radius:5px; text-align:center; font:10.5px ui-monospace,monospace; background:#0b101a; border:1px solid #1e293b; color:#64748b; }
   .rcell.cur { background:#0c4a6e; border-color:var(--accent); color:#fff; font-weight:700; }
   .cl-box { display:grid; grid-template-columns:1fr 1fr; gap:6px; width:100%; font:11px ui-monospace,monospace; }
   .cl { padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:#0b101a; }
 
   /* Stop 6: Cycle Waterfall */
-  .wf-row { display:grid; grid-template-columns:140px 1fr 108px; align-items:center; gap:8px; font:11px ui-monospace,monospace; }
+  .wf-row { display:grid; grid-template-columns:150px 1fr 112px; align-items:center; gap:8px; font:11px ui-monospace,monospace; }
   .wf-track { height:14px; background:#0b101a; border-radius:4px; position:relative; overflow:hidden; border:1px solid #1e293b; }
   .wf-naive { position:absolute; top:0; bottom:0; left:0; background:rgba(248,113,113,.32); }
   .wf-l0    { position:absolute; top:2px; bottom:2px; left:0; background:var(--accent); border-radius:2px; }
 
-  /* Stop 8: Risk + FIX */
+  /* Stop 8: Risk + Options Greeks + FIX */
+  .opt-panel { background:#0b1322; border:1px solid #1e3a5f; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
   .fix-box { background:#070a10; border:1px solid #1e293b; border-radius:6px; padding:8px 10px; font:11.5px/1.5 ui-monospace,monospace; color:#7dd3fc; word-break:break-all; }
   .sliders { display:flex; gap:10px; flex-wrap:wrap; font:11px ui-monospace,monospace; color:var(--muted); }
   .sliders label { display:flex; align-items:center; gap:5px; }
@@ -125,7 +133,7 @@
     .stage.editing { grid-template-columns:1fr; grid-template-rows:1fr 48%; }
     .editor-pane { border-left:none; border-top:1px solid var(--border); }
     .hex-grid { grid-template-columns:repeat(6, minmax(0, 1fr)); }
-    .wf-row { grid-template-columns:110px 1fr 90px; font-size:10px; }
+    .wf-row { grid-template-columns:115px 1fr 92px; font-size:10px; }
   }
 </style>
 </head>
@@ -142,10 +150,15 @@
   </nav>
 
   <div class="bar">
+    <select id="modeSel" title="Choose trading strategy & quant workload">
+      <option value="1" selected>Options: BS Vol Edge + Δ/Γ Risk (.l0)</option>
+      <option value="2">Options: Delta-Hedge Gamma Scalper (.l0)</option>
+      <option value="0">Equities: Book Imbalance + Risk (.l0)</option>
+    </select>
     <button id="btnAdd" class="primary">+ Send 36B Add ('A')</button>
     <button id="btnCancel">Cancel ('X')</button>
-    <button id="btnExec">Execute ('E')</button>
-    <button id="btnStep">Step Stop 1→8</button>
+    <button id="btnExec">Exec ('E')</button>
+    <button id="btnNext">Next Stop →</button>
     <button id="btnStream">Stream Live</button>
     <select id="instSel">
       <option value="0">NVDA</option><option value="1">AAPL</option>
@@ -156,7 +169,7 @@
     </select>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
-    <button id="btnEdit">Live Edit .l0 Risk</button>
+    <button id="btnEdit">Live Edit .l0 Kernel</button>
   </div>
 
   <div id="stage" class="stage">
@@ -164,102 +177,125 @@
       <!-- 8-Stop Pipeline Diagram -->
       <div class="pipe-wrap">
         <div class="pipe-row" id="pipeRow">
-          <div class="stop-pill active" data-s="1"><div class="num">STOP 1–2</div><div class="nm">NIC + Core 0</div><div class="sub">DMA poll · rdtsc</div></div>
+          <div class="stop-pill active" data-s="1"><div class="top"><span class="num">STOP 1–2</span><span class="tag cpp">C++23</span></div><div class="nm">NIC + Core 0</div><div class="sub">DMA poll · rdtsc</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="3"><div class="num">STOP 3</div><div class="nm">ITCH Decode</div><div class="sub">memcpy · magic div</div></div>
+          <div class="stop-pill" data-s="3"><div class="top"><span class="num">STOP 3</span><span class="tag">L0 consteval</span></div><div class="nm">ITCH Decode</div><div class="sub">memcpy · magic div</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="4"><div class="num">STOP 4</div><div class="nm">Symbol Map</div><div class="sub">CRC32 open-addr</div></div>
+          <div class="stop-pill" data-s="4"><div class="top"><span class="num">STOP 4</span><span class="tag">l0::map</span></div><div class="nm">Symbol Map</div><div class="sub">CRC32 open-addr</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="5"><div class="num">STOP 5</div><div class="nm">L2 Book</div><div class="sub">flat pool · 0 malloc</div></div>
+          <div class="stop-pill" data-s="5"><div class="top"><span class="num">STOP 5</span><span class="tag cpp">C++23</span></div><div class="nm">L2 Book</div><div class="sub">flat pool · 0 malloc</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="7"><div class="num">STOP 7</div><div class="nm">SPSC Ring</div><div class="sub">Core0→Core1 acq/rel</div></div>
+          <div class="stop-pill" data-s="7"><div class="top"><span class="num">STOP 7</span><span class="tag">l0::Ring</span></div><div class="nm">SPSC Ring</div><div class="sub">Core0→Core1 acq/rel</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="8"><div class="num">STOP 8</div><div class="nm">Risk + FIX</div><div class="sub">0-branch .l0 · 35=D</div></div>
+          <div class="stop-pill" data-s="8"><div class="top"><span class="num">STOP 8</span><span class="tag">L0 Quant+FIX</span></div><div class="nm">BS + Risk + FIX</div><div class="sub">0-branch .l0 · 35=D</div></div>
         </div>
-        <div class="cpu-bar" id="cpuBar">
-          <strong>STOP 6 · CPU UNDERNEATH:</strong>
-          <span id="auditLine">branches=0 · idivs=0 · selects=16</span>
+
+        <!-- Plain-English Narrative Strip -->
+        <div class="narrative">
+          <div><span class="step-lbl" id="narLbl">STOP 3</span><span id="narText">Send a 36-byte Nasdaq ITCH packet or click any stop above to trace it down to the hardware.</span></div>
+          <button id="btnAutoWalk" style="flex-shrink:0">Auto-Walk 1→8</button>
+        </div>
+
+        <div class="cpu-bar">
+          <strong>STOP 6 · CPU UNDERNEATH (l0::audit):</strong>
+          <span id="auditLine">Strategy .l0: 0 br · 0 idiv | BS Pricer: 0 br · 0 idiv</span>
           <span>|</span>
-          <span>Native i7-8809G: <b>372 cyc (~120 ns)</b> Core 0→Core 1 E2E</span>
+          <span>Native consteval i7-8809G: <b>371 cyc (~120 ns)</b> Core 0→Core 1 E2E</span>
         </div>
       </div>
 
       <!-- Hardware-Level Cards -->
       <div class="grid">
+        <!-- Stop 8 FIRST on mobile/top-right? Keep logical order; highlight active card -->
         <!-- Stop 1-3: Wire Packet & Decode -->
         <div class="card" id="card-3">
           <div class="card-hdr">
-            <span class="card-title">Stop 1–3 · 36-Byte Nasdaq ITCH 5.0 Wire &amp; UB-Free Decode</span>
+            <span class="card-title">Stop 1–3 · 36B ITCH 5.0 Wire &amp; Decode <span class="badge l0">L0 magic_div</span></span>
             <span id="msgBadge" class="badge ok">ADD 'A' (36B)</span>
           </div>
           <div id="hexGrid" class="hex-grid"></div>
           <div id="decKv" class="kv-row"></div>
-          <div class="dim mono" id="magicNote">price_to_ticks: 128-bit magic mul (0 idivs) · 34 cyc vs 54 cyc hardware div</div>
+          <div class="dim mono">UB-free <code>memcpy</code>+<code>bswap</code>; L0 <code>kPriceToTicks</code> replaces <code>div</code> with a 128-bit magic mul (35 vs 60 cyc).</div>
+        </div>
+
+        <!-- Stop 8: L0 Quant Pricing (Black-Scholes + Greeks) + Live .l0 Strategy/Risk + FIX -->
+        <div class="card" id="card-8">
+          <div class="card-hdr">
+            <span class="card-title">Stop 8 · Pricing, Risk &amp; FIX Out <span class="badge l0">L0 BS + .l0 + l0::bytes</span></span>
+            <span id="riskBadge" class="badge">IDLE</span>
+          </div>
+
+          <!-- Options Quant Panel (L0 consteval Black-Scholes + Greeks) -->
+          <div class="opt-panel" id="optPanel">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <strong style="font-size:12px;color:#bae6fd">L0 Consteval Black-Scholes Call + Analytical Greeks (0 branches · 147 cyc native)</strong>
+              <span class="badge l0" id="bsEdgeBadge">Edge</span>
+            </div>
+            <div class="sliders">
+              <label>IV σ <input id="sVol" type="range" min="15" max="90" step="1" value="38" style="width:72px"><span id="vVol">38%</span></label>
+              <label>TTM <input id="sTtm" type="range" min="5" max="180" step="5" value="30" style="width:68px"><span id="vTtm">30d</span></label>
+            </div>
+            <div id="optKv" class="kv-row"></div>
+          </div>
+
+          <div class="sliders">
+            <label><span id="lblMaxPos">Max|Δ|</span> <input id="sPos" type="range" min="50" max="1000" step="25" value="300" style="width:74px"><span id="vPos">300</span></label>
+            <label>MaxQty <input id="sQty" type="range" min="25" max="400" step="25" value="200" style="width:68px"><span id="vQty">200</span></label>
+            <label>MaxNot$ <input id="sNot" type="range" min="10000" max="500000" step="10000" value="250000" style="width:74px"><span id="vNot">250k</span></label>
+          </div>
+          <div id="riskKv" class="kv-row"></div>
+          <div class="fix-box" id="fixBox">Outbound FIX 4.2 (35=D) will appear here when an order passes pre-trade risk...</div>
         </div>
 
         <!-- Stop 4: CRC32 Open-Addressed Hash Table -->
         <div class="card" id="card-4">
           <div class="card-hdr">
-            <span class="card-title">Stop 4 · 32-Slot CRC32 Open-Addressed Symbol Table</span>
+            <span class="card-title">Stop 4 · 32-Slot Symbol Table <span class="badge l0">l0::map (CRC32)</span></span>
             <span id="mapBadge" class="badge ok">probe=1 · 0 heap</span>
           </div>
           <div id="slotsGrid" class="slots-grid"></div>
-          <div class="dim">Single 64B-aligned flat array (no <code>std::unordered_map</code> bucket linked lists). Native: <b>28 cyc</b> p50 vs 58 cyc.</div>
+          <div class="dim">Single 64B-aligned open-addressed array (no <code>std::unordered_map</code> bucket chains). Native: <b>29 cyc</b> vs 68 cyc.</div>
         </div>
 
         <!-- Stop 5: Flat Pool L2 Order Book -->
         <div class="card" id="card-5">
           <div class="card-hdr">
-            <span class="card-title">Stop 5 · Flat Pool L2 Order Book (Zero malloc)</span>
+            <span class="card-title">Stop 5 · Flat Pool L2 Order Book <span class="badge cpp">C++23 · 0 malloc</span></span>
             <span id="bookBadge" class="badge ok">BBO</span>
           </div>
           <div class="book-cols">
             <div><div class="dim" style="margin-bottom:4px">BIDS</div><div id="bidsBox"></div></div>
             <div><div class="dim" style="margin-bottom:4px">ASKS</div><div id="asksBox"></div></div>
           </div>
-          <div class="dim" style="margin-top:2px">Contiguous 32B Order Pool (slots 0..63, amber = touched slot):</div>
+          <div class="dim">Contiguous 32B Order Pool (slots 0..63, amber = touched slot):</div>
           <div id="poolStrip" class="pool-strip"></div>
         </div>
 
         <!-- Stop 7: Cross-Core SPSC Ring -->
         <div class="card" id="card-7">
           <div class="card-hdr">
-            <span class="card-title">Stop 7 · Cross-Core SPSC Ring (Core 0 → Core 1)</span>
+            <span class="card-title">Stop 7 · Cross-Core Handoff <span class="badge l0">l0::Ring (SPSC)</span></span>
             <span id="ringBadge" class="badge ok">acq/rel · 0 MFENCE</span>
           </div>
-          <div class="ring-wrap">
-            <div id="ringCells" class="ring-cells"></div>
-          </div>
+          <div id="ringCells" class="ring-cells"></div>
           <div class="cl-box">
             <div class="cl"><span style="color:var(--accent)">Cache Line 0x00 (Core 0)</span><br>head=<span id="rHead">0</span> (store_release)</div>
             <div class="cl"><span style="color:var(--green)">Cache Line 0x40 (Core 1)</span><br>tail=<span id="rTail">0</span> (load_acquire)</div>
           </div>
-          <div class="dim">64B separation eliminates false sharing. Native 2-core ping-pong: <b>~70 ns</b> 1-way (440M msg/s burst).</div>
+          <div class="dim">64B separation kills false sharing. Native 2-core ping-pong: <b>~70 ns</b> 1-way (440M msg/s burst).</div>
         </div>
 
-        <!-- Stop 6: Native Cycle Waterfall -->
+        <!-- Stop 6: Native Consteval Cycle Waterfall -->
         <div class="card" id="card-6">
           <div class="card-hdr">
-            <span class="card-title">Stop 6 · Real Native x86-64 Cycles (L0 vs Naive C++)</span>
-            <span class="badge warn">i7-8809G · g++ 15.2</span>
+            <span class="card-title">Stop 6 · Native <code>consteval</code> L0 vs Naive C++ <span class="badge warn">i7-8809G · g++ 15.2</span></span>
           </div>
           <div id="wfBox" style="display:flex;flex-direction:column;gap:6px"></div>
-          <div class="dim">Blue = L0 p50 cycles, Red = Naive C++ p50 cycles. Stop 8 L0 p99 is <b>170 cyc</b> vs Naive <b>605 cyc</b> (3.56x tighter tail).</div>
-        </div>
-
-        <!-- Stop 8: Live .l0 Strategy + Pre-Trade Risk + FIX Out -->
-        <div class="card" id="card-8">
-          <div class="card-hdr">
-            <span class="card-title">Stop 8 · Live .l0 Strategy + Pre-Trade Risk + FIX 4.2 Out</span>
-            <span id="riskBadge" class="badge">IDLE</span>
+          <div class="dim">
+            <b>Blue = Native <code>consteval</code> L0</b>, Red = Naive C++.
+            Why is Stop 8 p50 51 vs 46 cyc? 98% of ticks are no-ops where naive early-returns; on the 2% that <b>actually fire</b> (p99), branchless L0 + fused FIX is <b>3.77× faster</b> (171 vs 645 cyc).
+            In this browser demo, the live editor uses <code>l0::compile_runtime()</code> for instant edits; native builds compile to the <code>consteval</code> numbers above.
           </div>
-          <div class="sliders">
-            <label>MaxPos <input id="sPos" type="range" min="100" max="2000" step="50" value="500" style="width:76px"><span id="vPos">500</span></label>
-            <label>MaxQty <input id="sQty" type="range" min="50" max="500" step="25" value="250" style="width:70px"><span id="vQty">250</span></label>
-            <label>MaxNot$ <input id="sNot" type="range" min="10000" max="500000" step="10000" value="250000" style="width:76px"><span id="vNot">250k</span></label>
-          </div>
-          <div id="riskKv" class="kv-row"></div>
-          <div class="fix-box" id="fixBox">Outbound FIX 4.2 (35=D) will appear here when an order passes pre-trade risk...</div>
         </div>
       </div>
     </div>
@@ -278,15 +314,18 @@
 <script src="itch_pipeline.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let mod = null, streamTimer = null, stepTimer = null, activeStop = 1;
+let mod = null, streamTimer = null, stepTimer = null, activeStop = 3, lastData = null;
 
 const NATIVE_WF = [
-  { name: 'Stop 3: Decode+Div', l0: 34, nv: 54, max: 500 },
-  { name: 'Stop 4: Symbol Map', l0: 28, nv: 58, max: 500 },
-  { name: 'Stop 5: L2 Book',    l0: 87, nv: 478, max: 500 },
-  { name: 'Stop 8: Risk+FIX',   l0: 52, nv: 44, max: 500 },
-  { name: 'Stop 8 p99 (Tail)',  l0: 170, nv: 605, max: 650 },
+  { name: 'Stop 3: Decode+MagicDiv', l0: 35,  nv: 60,  max: 680 },
+  { name: 'Stop 4: l0::map CRC32',   l0: 29,  nv: 68,  max: 680 },
+  { name: 'Stop 5: Flat L2 Book',    l0: 93,  nv: 649, max: 680 },
+  { name: 'Stop 8: Risk+FIX (p50)',  l0: 51,  nv: 46,  max: 680 },
+  { name: 'Stop 8: Firing (p99)',    l0: 171, nv: 645, max: 680 },
+  { name: 'Stop 8b: L0 BS+Greeks',   l0: 147, nv: 322, max: 680 },
 ];
+
+const STOP_ORDER = [1, 3, 4, 5, 7, 8];
 
 function renderWaterfall() {
   $('wfBox').innerHTML = NATIVE_WF.map(r => `
@@ -316,24 +355,43 @@ function byteClass(off, type) {
   return ['f-ref', 'MCH'];
 }
 
-function highlightStop(s) {
+function updateNarrative(s, d) {
+  if (!d) return;
+  const sym = d.decoded.stock;
+  const px = d.decoded.ticks ? '$' + (d.decoded.ticks / 100).toFixed(2) : '';
+  const map = {
+    1: ['STOP 1–2 · NIC + CORE 0', `A ${d.wire_len}-byte Nasdaq ITCH packet (#${d.seq}) lands in the NIC DMA ring. Pinned Core 0 polls it with zero syscalls and timestamps arrival with rdtsc.`],
+    3: ['STOP 3 · DECODE (L0 consteval)', `UB-free memcpy+bswap decoded ${sym} ${d.decoded.side === 'B' ? 'BUY' : 'SELL'} ${d.decoded.shares} ${px}. L0 kPriceToTicks converted price4=${d.decoded.price4} → ${d.decoded.ticks} ticks using a 128-bit magic multiply (0 idivs).`],
+    4: ['STOP 4 · SYMBOL MAP (l0::map)', `Hardware CRC32 hashed "${sym}" directly to slot ${d.map.slot} (home=${d.map.home}, probes=${d.map.probes}) in a single 64B-aligned array — no std::unordered_map pointer chasing.`],
+    5: ['STOP 5 · L2 ORDER BOOK (C++23)', `Updated ${sym}'s flat price ladder and 32-byte order pool slot #${d.book.pool_slot & 63} with zero malloc. New BBO: $${(d.book.bbo.bid_t/100).toFixed(2)} × $${(d.book.bbo.ask_t/100).toFixed(2)}.`],
+    7: ['STOP 7 · SPSC HANDOFF (l0::Ring)', `Core 0 published BBO into ring slot [${d.ring.slot}] with store_release on cache line 0x00; Core 1 consumed it with load_acquire on cache line 0x40 (zero MFENCE, zero false sharing).`],
+    8: ['STOP 8 · QUANT + RISK + FIX (L0)', d.mode === 0
+      ? `Live .l0 strategy + risk kernel (${d.audit.branches} br, ${d.audit.idivs} idivs) evaluated ${sym} BBO imbalance: ${d.risk.side ? 'FIRED order → encoded ' + d.risk.fix_len + 'B FIX 35=D via l0::bytes' : (d.risk.reject_mask ? 'BLOCKED by pre-trade risk bitmask=' + d.risk.reject_mask : 'book balanced, no order')}.`
+      : `L0 consteval Black-Scholes priced ${sym} $${d.opt.strike.toFixed(0)} Call at $${d.opt.fair.toFixed(2)} (Δ=${d.opt.delta.toFixed(2)}, Γ=${d.opt.gamma.toFixed(3)}, ν=${d.opt.vega.toFixed(2)}, edge=${d.opt.edge >= 0 ? '+' : ''}$${d.opt.edge.toFixed(2)}). Live .l0 risk kernel: ${d.risk.side ? 'FIRED ' + (d.risk.side === 1 ? 'BUY' : 'SELL') + ' ' + d.risk.qty + ' → FIX 35=D' : (d.risk.reject_mask ? 'REJECTED (mask=' + d.risk.reject_mask + ')' : 'no trigger')}.`],
+  };
+  const [lbl, txt] = map[s] || map[3];
+  $('narLbl').textContent = lbl;
+  $('narText').textContent = txt;
+}
+
+function highlightStop(s, scrollCard = false) {
   activeStop = s;
   document.querySelectorAll('.stop-pill').forEach(el => el.classList.toggle('active', Number(el.dataset.s) === s));
   document.querySelectorAll('.card').forEach(el => el.classList.remove('hl'));
   const card = $('card-' + (s <= 2 ? 3 : s));
-  if (card) card.classList.add('hl');
+  if (card) {
+    card.classList.add('hl');
+    if (scrollCard) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  updateNarrative(s, lastData);
 }
 
 document.querySelectorAll('.stop-pill').forEach(el => {
-  el.onclick = () => {
-    const s = Number(el.dataset.s);
-    highlightStop(s);
-    const card = $('card-' + (s <= 2 ? 3 : s));
-    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  };
+  el.onclick = () => highlightStop(Number(el.dataset.s), true);
 });
 
 function renderState(d) {
+  lastData = d;
   const t = d.decoded.type;
   $('msgBadge').textContent = (t === 'A' ? "ADD 'A'" : t === 'X' ? "CANCEL 'X'" : "EXEC 'E'") + ` (${d.wire_len}B) #${d.seq}`;
   $('hexGrid').innerHTML = d.wire_hex.map((b, i) => {
@@ -346,19 +404,19 @@ function renderState(d) {
     <div class="kv"><span class="k">Stock (8B)</span><span class="v">${d.decoded.stock}</span></div>
     <div class="kv"><span class="k">Side / Shares</span><span class="v">${d.decoded.side === 'B' ? 'BUY' : 'SELL'} ${d.decoded.shares}</span></div>
     <div class="kv"><span class="k">BE price4</span><span class="v">${d.decoded.price4 || '—'}</span></div>
-    <div class="kv"><span class="k">Magic-Div Ticks</span><span class="v">${d.decoded.ticks || '—'} (${pxStr})</span></div>`;
+    <div class="kv"><span class="k">L0 Magic Ticks</span><span class="v">${d.decoded.ticks || '—'} (${pxStr})</span></div>`;
 
-  // Stop 4: 32-slot hash map
+  // Stop 4
   $('mapBadge').textContent = `slot=${d.map.slot} (home=${d.map.home}, probes=${d.map.probes})`;
   $('slotsGrid').innerHTML = d.map.slots.map((s, i) => {
     const cls = i === d.map.slot ? 'slot hit' : (s.occ ? 'slot occ' : 'slot');
     return `<div class="${cls}"><span class="idx">${i}</span>${s.occ ? s.sym : '·'}</div>`;
   }).join('');
 
-  // Stop 5: L2 Order Book + Pool
+  // Stop 5
   const bbo = d.book.bbo;
   const spr = (bbo.ask_t && bbo.bid_t) ? (bbo.ask_t - bbo.bid_t) : 0;
-  $('bookBadge').textContent = `${d.book.inst} · Bid ${(bbo.bid_t/100).toFixed(2)}×${bbo.bid_q} | Ask ${(bbo.ask_t/100).toFixed(2)}×${bbo.ask_q} (spr ${spr}t)`;
+  $('bookBadge').textContent = `${d.book.inst} · ${(bbo.bid_t/100).toFixed(2)}×${bbo.bid_q} | ${(bbo.ask_t/100).toFixed(2)}×${bbo.ask_q} (${spr}t)`;
   const maxQ = Math.max(1, ...d.book.bids.map(x => x[1]), ...d.book.asks.map(x => x[1]));
   $('bidsBox').innerHTML = d.book.bids.map(([tk, q]) =>
     `<div class="lvl-row"><div class="lvl-bar bid-bar" style="width:${q/maxQ*100}%"></div><span style="color:var(--green)">$${(tk/100).toFixed(2)}</span><span>${q}</span></div>`
@@ -371,71 +429,116 @@ function renderState(d) {
     return `<div class="${cls}" title="Pool slot ${i}"></div>`;
   }).join('');
 
-  // Stop 7: SPSC Ring
+  // Stop 7
   $('rHead').textContent = d.ring.head;
   $('rTail').textContent = d.ring.tail;
   $('ringCells').innerHTML = Array.from({length: 16}, (_, i) =>
     `<div class="rcell${i === d.ring.slot ? ' cur' : ''}">[${i}]</div>`
   ).join('');
 
-  // Stop 6: Audit
-  $('auditLine').textContent = `branches=${d.audit.branches} · idivs=${d.audit.idivs} · selects=${d.audit.selects} · regs=${d.audit.regs} · instrs=${d.audit.instrs}`;
+  // Stop 6 Audit
+  $('auditLine').textContent = `Strategy .l0: ${d.audit.branches} br · ${d.audit.idivs} idiv · ${d.audit.selects} sel | BS Pricer: ${d.opt.bs_branches} br · ${d.opt.bs_idivs} idiv`;
 
-  // Stop 8: Risk + FIX
+  // Stop 8: Options BS + Greeks panel
+  const isOpt = d.mode > 0;
+  $('optPanel').style.display = isOpt ? 'flex' : 'none';
+  $('lblMaxPos').textContent = isOpt ? 'Max|Δ|' : 'MaxPos';
+  if (isOpt) {
+    const edgeSign = d.opt.edge >= 0 ? '+' : '';
+    $('bsEdgeBadge').textContent = `Edge ${edgeSign}$${d.opt.edge.toFixed(2)}`;
+    $('bsEdgeBadge').className = 'badge ' + (Math.abs(d.opt.edge) > 0.12 ? 'ok' : 'l0');
+    $('optKv').innerHTML = `
+      <div class="kv"><span class="k">Spot / Strike</span><span class="v">$${d.opt.spot.toFixed(2)} / $${d.opt.strike.toFixed(0)}</span></div>
+      <div class="kv"><span class="k">L0 Fair / Mkt</span><span class="v">$${d.opt.fair.toFixed(2)} / $${d.opt.mkt.toFixed(2)}</span></div>
+      <div class="kv"><span class="k">Δ / Γ / ν</span><span class="v">${d.opt.delta.toFixed(2)} / ${d.opt.gamma.toFixed(3)} / ${d.opt.vega.toFixed(2)}</span></div>
+      <div class="kv"><span class="k">Portfolio Net Δ</span><span class="v" style="color:var(--amber)">${d.opt.net_delta.toFixed(1)}</span></div>`;
+  }
+
   const rk = d.risk;
   const reasons = [];
-  if (rk.reject_mask & 1) reasons.push('SPREAD');
-  if (rk.reject_mask & 2) reasons.push('POS_LIMIT');
+  if (rk.reject_mask & 1) reasons.push(isOpt ? 'EDGE' : 'SPREAD');
+  if (rk.reject_mask & 2) reasons.push(isOpt ? 'DELTA_LIMIT' : 'POS_LIMIT');
   if (rk.reject_mask & 4) reasons.push('QTY_LIMIT');
   if (rk.reject_mask & 8) reasons.push('NOTIONAL');
 
   if (rk.side === 1 || rk.side === 2) {
-    $('riskBadge').textContent = (rk.side === 1 ? 'FIRED BUY' : 'FIRED SELL') + ` ${rk.qty} @ $${(rk.px/100).toFixed(2)}`;
+    const what = d.mode === 1 ? 'CALL' : (d.mode === 2 ? 'HEDGE' : 'SH');
+    $('riskBadge').textContent = (rk.side === 1 ? 'FIRED BUY ' : 'FIRED SELL ') + `${rk.qty} ${what} @ $${(rk.px/100).toFixed(2)}`;
     $('riskBadge').className = 'badge ok';
   } else if (rk.reject_mask > 0) {
     $('riskBadge').textContent = 'REJECTED: ' + reasons.join('+');
     $('riskBadge').className = 'badge err';
   } else {
-    $('riskBadge').textContent = 'NO SIGNAL (book balanced)';
+    $('riskBadge').textContent = isOpt ? 'NO EDGE / IN BAND' : 'NO SIGNAL (balanced)';
     $('riskBadge').className = 'badge';
   }
 
   $('riskKv').innerHTML = `
-    <div class="kv"><span class="k">${d.book.inst} Pos</span><span class="v">${rk.pos} sh</span></div>
+    <div class="kv"><span class="k">${isOpt ? 'Opt / Sh Pos' : d.book.inst + ' Pos'}</span><span class="v">${isOpt ? d.opt.opt_pos + ' / ' + rk.pos : rk.pos + ' sh'}</span></div>
     <div class="kv"><span class="k">Orders Fired</span><span class="v" style="color:var(--green)">${rk.fired_total}</span></div>
     <div class="kv"><span class="k">Risk Rejects</span><span class="v" style="color:var(--red)">${rk.rej_total}</span></div>
     <div class="kv"><span class="k">FIX Checksum</span><span class="v">${rk.fix_len ? rk.fix_csum + ' (' + rk.fix_len + 'B)' : '—'}</span></div>`;
 
   $('fixBox').textContent = rk.fix_len
     ? rk.fix
-    : (rk.reject_mask > 0 ? `Blocked by L0 pre-trade risk (${reasons.join(', ')}) — 0 bytes sent to NIC.` : 'No imbalance trigger on this tick — 0 bytes sent.');
+    : (rk.reject_mask > 0 ? `Blocked by L0 pre-trade risk (${reasons.join(', ')}) — 0 bytes sent to NIC.` : 'No trigger on this tick — 0 bytes sent.');
+
+  updateNarrative(activeStop, d);
 }
 
 function sendPacket(msgType) {
   if (!mod) return;
   const inst = parseInt($('instSel').value, 10);
+  const mode = parseInt($('modeSel').value, 10);
   const raw = mod.ccall('itch_process_packet', 'string',
-    ['number','number','number','number','number','number','number','number'],
-    [msgType, inst, -1, 0, -999, parseFloat($('sPos').value), parseFloat($('sQty').value), parseFloat($('sNot').value)]);
+    ['number','number','number','number','number','number','number','number','number','number','number'],
+    [msgType, inst, -1, 0, -999, mode,
+     parseFloat($('sVol').value), parseFloat($('sTtm').value),
+     parseFloat($('sPos').value), parseFloat($('sQty').value), parseFloat($('sNot').value)]);
   renderState(JSON.parse(raw));
 }
 
+function loadModePreset(mode) {
+  if (!mod) return;
+  const src = mod.ccall('itch_preset_source', 'string', ['number'], [mode]);
+  $('ed').value = src;
+  const res = JSON.parse(mod.ccall('itch_compile_risk', 'string', ['string'], [src]));
+  if (res.ok) {
+    $('edStatus').textContent = `OK · ${res.audit.branches} br · ${res.audit.idivs} div`;
+    $('edStatus').className = 'badge ok';
+  }
+  sendPacket(0);
+  highlightStop(8);
+}
+
+$('modeSel').onchange = () => loadModePreset(parseInt($('modeSel').value, 10));
 $('btnAdd').onclick = () => { sendPacket(0); highlightStop(3); };
 $('btnCancel').onclick = () => { sendPacket(1); highlightStop(5); };
 $('btnExec').onclick = () => { sendPacket(2); highlightStop(5); };
 $('btnEdit').onclick = () => $('stage').classList.toggle('editing');
 
-$('btnStep').onclick = () => {
+$('btnNext').onclick = () => {
   if (stepTimer) { clearInterval(stepTimer); stepTimer = null; }
+  const i = STOP_ORDER.indexOf(activeStop);
+  if (i < 0 || i === STOP_ORDER.length - 1) {
+    sendPacket(0);
+    highlightStop(STOP_ORDER[0], true);
+  } else {
+    highlightStop(STOP_ORDER[i + 1], true);
+  }
+};
+
+$('btnAutoWalk').onclick = () => {
+  if (stepTimer) { clearInterval(stepTimer); stepTimer = null; $('btnAutoWalk').textContent = 'Auto-Walk 1→8'; return; }
   sendPacket(0);
-  const seq = [1, 3, 4, 5, 7, 8];
   let idx = 0;
-  highlightStop(seq[0]);
+  highlightStop(STOP_ORDER[0], true);
+  $('btnAutoWalk').textContent = 'Stop Walk';
   stepTimer = setInterval(() => {
     idx++;
-    if (idx >= seq.length) { clearInterval(stepTimer); stepTimer = null; return; }
-    highlightStop(seq[idx]);
-  }, 420);
+    if (idx >= STOP_ORDER.length) { clearInterval(stepTimer); stepTimer = null; $('btnAutoWalk').textContent = 'Auto-Walk 1→8'; return; }
+    highlightStop(STOP_ORDER[idx], true);
+  }, 1100);
 };
 
 $('btnStream').onclick = () => {
@@ -449,10 +552,12 @@ $('btnStream').onclick = () => {
     streamTimer = setInterval(() => {
       const r = Math.random();
       sendPacket(r < 0.72 ? 0 : (r < 0.88 ? 1 : 2));
-    }, 180);
+    }, 220);
   }
 };
 
+$('sVol').oninput = () => { $('vVol').textContent = $('sVol').value + '%'; sendPacket(0); };
+$('sTtm').oninput = () => { $('vTtm').textContent = $('sTtm').value + 'd'; sendPacket(0); };
 $('sPos').oninput = () => { $('vPos').textContent = $('sPos').value; };
 $('sQty').oninput = () => { $('vQty').textContent = $('sQty').value; };
 $('sNot').oninput = () => { $('vNot').textContent = Math.round($('sNot').value / 1000) + 'k'; };
@@ -479,11 +584,9 @@ renderWaterfall();
 createItchPipeline().then(m => {
   mod = m;
   mod.ccall('itch_init', 'string', [], []);
-  $('ed').value = mod.ccall('itch_default_kernel', 'string', [], []);
   $('status').textContent = 'WASM Ready';
   $('status').className = 'badge ok';
-  sendPacket(0);
-  highlightStop(3);
+  loadModePreset(parseInt($('modeSel').value, 10));
 });
 </script>
 </body>

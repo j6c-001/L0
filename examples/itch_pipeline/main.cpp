@@ -166,10 +166,10 @@ int main() {
     std::array<NaiveBook, itch::kNumInstruments> naive_books{};
     for (std::size_t i = 0; i < itch::kNumInstruments; ++i) l0_books[i].reset(itch::kBaseTicks[i]);
 
-    std::vector<uint64_t> l0_s3, l0_s4, l0_s5, l0_s8;
-    std::vector<uint64_t> nv_s3, nv_s4, nv_s5, nv_s8;
-    l0_s3.reserve(kPackets); l0_s4.reserve(kPackets); l0_s5.reserve(kPackets); l0_s8.reserve(kPackets);
-    nv_s3.reserve(kPackets); nv_s4.reserve(kPackets); nv_s5.reserve(kPackets); nv_s8.reserve(kPackets);
+    std::vector<uint64_t> l0_s3, l0_s4, l0_s5, l0_s8, l0_bs;
+    std::vector<uint64_t> nv_s3, nv_s4, nv_s5, nv_s8, nv_bs;
+    l0_s3.reserve(kPackets); l0_s4.reserve(kPackets); l0_s5.reserve(kPackets); l0_s8.reserve(kPackets); l0_bs.reserve(kPackets);
+    nv_s3.reserve(kPackets); nv_s4.reserve(kPackets); nv_s5.reserve(kPackets); nv_s8.reserve(kPackets); nv_bs.reserve(kPackets);
 
     volatile uint64_t runtime_tick_div = 100;
     std::array<uint8_t, 128> fix_buf{};
@@ -222,6 +222,18 @@ int main() {
         }
         t1 = l0::rdtsc_end();
         l0_s8.push_back(t1 - t0);
+
+        // Quant Stop 8b: L0 consteval Black-Scholes + Greeks (0 branches)
+        const double spot = static_cast<double>(ticks) * 0.01;
+        const double strike = static_cast<double>(itch::kBaseTicks[inst]) * 0.01;
+        t0 = l0::rdtsc_start();
+        auto [cpx, cdel, cgam, cveg] = itch::kBlackScholesGreeks(spot, strike, 30.0 / 365.0, 0.045, 0.38);
+        l0::do_not_optimize(cpx);
+        l0::do_not_optimize(cdel);
+        l0::do_not_optimize(cgam);
+        l0::do_not_optimize(cveg);
+        t1 = l0::rdtsc_end();
+        l0_bs.push_back(t1 - t0);
     }
 
     for (std::size_t i = 0; i < kPackets; ++i) {
@@ -272,6 +284,27 @@ int main() {
         }
         t1 = l0::rdtsc_end();
         nv_s8.push_back(t1 - t0);
+
+        // Naive libm Black-Scholes + Greeks
+        const double spot = static_cast<double>(ticks) * 0.01;
+        const double strike = static_cast<double>(itch::kBaseTicks[inst]) * 0.01;
+        t0 = l0::rdtsc_start();
+        const double T = 30.0 / 365.0, r = 0.045, sig = 0.38;
+        const double sqT = std::sqrt(T);
+        const double ssqT = sig * sqT;
+        const double d1 = (std::log(spot / strike) + (r + 0.5 * sig * sig) * T) / ssqT;
+        const double d2 = d1 - ssqT;
+        const double nd1 = 0.5 * std::erfc(-d1 * 0.7071067811865475);
+        const double nd2 = 0.5 * std::erfc(-d2 * 0.7071067811865475);
+        double cpx = std::max(spot * nd1 - strike * std::exp(-r * T) * nd2, 0.0);
+        const double pdf = std::exp(-0.5 * d1 * d1) * 0.3989422804014327;
+        double cdel = nd1, cgam = pdf / (spot * ssqT), cveg = spot * pdf * sqT * 0.01;
+        l0::do_not_optimize(cpx);
+        l0::do_not_optimize(cdel);
+        l0::do_not_optimize(cgam);
+        l0::do_not_optimize(cveg);
+        t1 = l0::rdtsc_end();
+        nv_bs.push_back(t1 - t0);
     }
 
     // -------------------------------------------------------------------------
@@ -378,6 +411,7 @@ int main() {
     print_row("Stop 4: Symbol -> Book Index",       summarize(l0_s4), summarize(nv_s4));
     print_row("Stop 5: Order Book Update + BBO",    summarize(l0_s5), summarize(nv_s5));
     print_row("Stop 8: Risk + Strategy + FIX Out",  summarize(l0_s8), summarize(nv_s8));
+    print_row("Stop 8b: BS Call + Greeks (Quant)",  summarize(l0_bs), summarize(nv_bs));
     print_row("Stop 7+E2E: Core0->Core1 Pipeline",  summarize(e2e_cycles), summarize(nv_e2e_cycles));
 
     std::cout << "\n  Orders fired: L0=" << l0_orders

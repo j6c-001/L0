@@ -250,6 +250,103 @@ inline constexpr auto kStrategyRisk = l0::compile<R"(
 )">();
 static_assert(l0::audit(kStrategyRisk).branches == 0 && l0::audit(kStrategyRisk).idivs == 0);
 
+/// Consteval L0 Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs).
+/// Inputs:  S (spot), K (strike), T (years), r (rate), sigma (vol)
+/// Returns: (call_price, delta, gamma, vega)
+inline constexpr auto kBlackScholesGreeks = l0::compile<R"(
+    fn bs_call_greeks(S: f64, K: f64, T: f64, r: f64, sigma: f64) -> (f64, f64, f64, f64) {
+        let sqrtT = fast_sqrt(max(T, 0.0001));
+        let sig_sqrtT = max(sigma * sqrtT, 0.0001);
+        let d1 = (fast_log(S / K) + (r + 0.5 * sigma * sigma) * T) / sig_sqrtT;
+        let d2 = d1 - sig_sqrtT;
+        let nd1 = fast_norm_cdf(d1);
+        let nd2 = fast_norm_cdf(d2);
+        let disc = fast_exp(-r * T);
+        let call_px = max(S * nd1 - K * disc * nd2, 0.0);
+        // Standard normal PDF n(d1) = exp(-0.5 * d1^2) / sqrt(2*pi)
+        let pdf = fast_exp(-0.5 * d1 * d1) * 0.3989422804014327;
+        let gamma = pdf / (S * sig_sqrtT);
+        let vega = S * pdf * sqrtT * 0.01; // per 1% vol move
+        return (call_px, nd1, gamma, vega);
+    }
+)">();
+static_assert(l0::audit(kBlackScholesGreeks).branches == 0 && l0::audit(kBlackScholesGreeks).idivs == 0);
+
+/// Preset 1: Options Black-Scholes Vol Edge + Portfolio Delta/Gamma/Notional Risk
+/// Uses the same 8-arg signature as equities so any preset can be edited live in the same slot:
+///   (spot_ticks, mkt_opt_cents, fair_opt_cents, delta_x100, net_delta, max_delta, max_qty, max_notional)
+/// Returns: (order_side [0=none,1=buy,2=sell], qty, px_cents, reject_mask)
+///   reject_mask bits: 1=edge_too_small, 2=delta_limit, 4=qty_limit, 8=notional_limit
+inline constexpr char kOptionsVolArbSrc[] = R"(
+// L0 Options Vol-Edge Strategy + Greeks Risk (0 branches, 0 idivs)
+// Inputs:  spot_t, mkt_c, fair_c, delta_pct, net_delta, max_delta, max_qty, max_notional
+// Returns: (order_side [0=none,1=buy,2=sell], qty, px_cents, reject_mask)
+//   TRY: lower edge_min from 12.0 cents to 4.0, or tighten max_delta!
+fn options_vol_arb(
+    spot_t: f64, mkt_c: f64,
+    fair_c: f64, delta_pct: f64,
+    net_delta: f64,
+    max_delta: f64, max_qty: f64, max_notional: f64
+) -> (f64, f64, f64, f64) {
+    let edge = fair_c - mkt_c;
+    let edge_min = 12.0; // $0.12 minimum theoretical edge
+
+    let want_buy  = if edge >  edge_min { 1.0 } else { 0.0 };
+    let want_sell = if edge < -edge_min { 1.0 } else { 0.0 };
+    let want_any  = max(want_buy, want_sell);
+
+    let side = if want_buy > 0.5 { 1.0 } else { 2.0 };
+    let qty  = clamp(abs(edge) * 2.0, 10.0, 200.0);
+    let px   = mkt_c;
+
+    // Portfolio Greeks & notional pre-trade risk (branchless bitmask)
+    let opt_delta = delta_pct * 0.01;
+    let next_delta = if want_buy > 0.5 { net_delta + qty * opt_delta } else { net_delta - qty * opt_delta };
+    let bad_delta = if abs(next_delta) > max_delta { 2.0 } else { 0.0 };
+    let bad_qty   = if qty > max_qty { 4.0 } else { 0.0 };
+    let notional  = qty * (spot_t * 0.01) * opt_delta;
+    let bad_not   = if notional > max_notional { 8.0 } else { 0.0 };
+
+    let reject_mask = bad_delta + bad_qty + bad_not;
+    let fire = if want_any > 0.5 { if reject_mask < 0.5 { 1.0 } else { 0.0 } } else { 0.0 };
+    let order_side = if fire > 0.5 { side } else { 0.0 };
+    return (order_side, qty, px, reject_mask);
+}
+)";
+
+/// Preset 2: Options Delta-Neutral Gamma Scalper (auto-hedges underlying when |net_delta| breaches band)
+inline constexpr char kOptionsGammaScalpSrc[] = R"(
+// L0 Delta-Neutral Gamma Scalper + Risk (0 branches, 0 idivs)
+// Hedges underlying shares whenever portfolio net_delta drifts outside +/- band.
+//   TRY: lower hedge_band from 80.0 to 25.0 to hedge aggressively on every tick!
+fn options_gamma_scalp(
+    spot_t: f64, mkt_c: f64,
+    fair_c: f64, delta_pct: f64,
+    net_delta: f64,
+    max_delta: f64, max_qty: f64, max_notional: f64
+) -> (f64, f64, f64, f64) {
+    let hedge_band = 80.0;
+    let need_sell = if net_delta >  hedge_band { 1.0 } else { 0.0 };
+    let need_buy  = if net_delta < -hedge_band { 1.0 } else { 0.0 };
+    let want_any  = max(need_buy, need_sell);
+
+    // Hedge opposite to net_delta to flatten portfolio back toward 0
+    let side = if need_buy > 0.5 { 1.0 } else { 2.0 };
+    let qty  = clamp(abs(net_delta) * 0.5, 15.0, 250.0);
+    let px   = spot_t;
+
+    let bad_qty = if qty > max_qty { 4.0 } else { 0.0 };
+    let notional = qty * (spot_t * 0.01);
+    let bad_not = if notional > max_notional { 8.0 } else { 0.0 };
+    let bad_delta = if abs(net_delta) > max_delta * 2.0 { 2.0 } else { 0.0 };
+
+    let reject_mask = bad_delta + bad_qty + bad_not;
+    let fire = if want_any > 0.5 { if reject_mask < 0.5 { 1.0 } else { 0.0 } } else { 0.0 };
+    let order_side = if fire > 0.5 { side } else { 0.0 };
+    return (order_side, qty, px, reject_mask);
+}
+)";
+
 // =============================================================================
 // Stop 4: Instrument Table (CRC32 Open-Addressed Map, 0 heap allocations)
 // =============================================================================

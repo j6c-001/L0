@@ -61,7 +61,7 @@ mkdir -p "${DOCS}/itch_pipeline"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/itch_pipeline/wasm/wasm_bridge.cpp" \
     -s EXPORT_NAME="createItchPipeline" \
-    -s EXPORTED_FUNCTIONS='["_itch_init","_itch_default_kernel","_itch_compile_risk","_itch_process_packet"]' \
+    -s EXPORTED_FUNCTIONS='["_itch_init","_itch_default_kernel","_itch_preset_source","_itch_compile_risk","_itch_process_packet"]' \
     -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
     -o "${DOCS}/itch_pipeline/itch_pipeline.js"
 cp "${REPO_ROOT}/examples/itch_pipeline/wasm/index.html" "${DOCS}/itch_pipeline/index.html"

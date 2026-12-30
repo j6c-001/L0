@@ -1,6 +1,6 @@
-// WebAssembly Bridge for the 8-Stop Nasdaq ITCH 5.0 Hardware-Level Visualizer
-// Shares the exact C++23 ITCH decoder, CRC32 map, flat pool book, and FIX encoder
-// from ../itch_core.h, plus live-editable .l0 strategy + pre-trade risk via l0::compile_runtime().
+// WebAssembly Bridge for the 8-Stop Nasdaq ITCH 5.0 + Options Quant Visualizer
+// Shares the exact C++23 ITCH decoder, CRC32 map, flat pool book, consteval L0 Black-Scholes
+// pricer/Greeks, and FIX encoder from ../itch_core.h, plus live-editable .l0 strategy/risk kernels.
 
 #include "../itch_core.h"
 #include <l0/runtime.h>
@@ -28,6 +28,8 @@ namespace {
 itch::SymbolTable g_syms{};
 std::array<itch::FlatOrderBook, itch::kNumInstruments> g_books{};
 std::array<int64_t, itch::kNumInstruments> g_pos{};
+std::array<double, itch::kNumInstruments> g_net_delta{};
+std::array<int64_t, itch::kNumInstruments> g_opt_pos{};
 std::unique_ptr<l0::RuntimeProgram> g_risk_prog{};
 std::string g_json_buf{};
 
@@ -40,7 +42,6 @@ uint64_t g_orders_fired = 0;
 uint64_t g_orders_rejected = 0;
 uint64_t g_rng = 0xCAFEBABE12345678ULL;
 
-// Mirror of the 32 hash table slots for exact hardware slot visualization
 struct VisSlot {
     bool occupied = false;
     std::string sym{};
@@ -64,7 +65,7 @@ std::string json_escape(const std::string& s) {
         else if (c == '\n') out += "\\n";
         else if (c == '\r') out += "\\r";
         else if (c == '\t') out += "\\t";
-        else if (c == 0x01) out += "|"; // FIX SOH rendered as '|'
+        else if (c == 0x01) out += "|";
         else if (c < 0x20) {
             char buf[8];
             std::snprintf(buf, sizeof(buf), "\\u%04x", c);
@@ -100,6 +101,8 @@ void seed_books() {
     for (uint32_t inst = 0; inst < itch::kNumInstruments; ++inst) {
         g_books[inst].reset(itch::kBaseTicks[inst]);
         g_pos[inst] = 0;
+        g_opt_pos[inst] = 200; // seed slight long call inventory so Gamma Scalper has live Delta
+        g_net_delta[inst] = 105.0;
         const uint32_t base = itch::kBaseTicks[inst];
         for (int lvl = 1; lvl <= 6; ++lvl) {
             const uint32_t bq = static_cast<uint32_t>(120 + (next_rng() % 280));
@@ -113,6 +116,12 @@ void seed_books() {
 } // namespace
 
 L0_EXPORT const char* itch_default_kernel() {
+    return itch::kDefaultRiskStrategySrc;
+}
+
+L0_EXPORT const char* itch_preset_source(int preset_idx) {
+    if (preset_idx == 1) return itch::kOptionsVolArbSrc;
+    if (preset_idx == 2) return itch::kOptionsGammaScalpSrc;
     return itch::kDefaultRiskStrategySrc;
 }
 
@@ -155,14 +164,11 @@ L0_EXPORT const char* itch_init() {
     return itch_compile_risk(itch::kDefaultRiskStrategySrc);
 }
 
-/// Process one ITCH 5.0 wire packet through all 8 stops and return full hardware state as JSON.
-/// msg_type_idx: 0 = 'A' (Add 36B), 1 = 'X' (Cancel 23B), 2 = 'E' (Execute 31B)
-/// inst_idx: 0..7 (-1 = random)
-/// side_idx: 0 = Bid ('B'), 1 = Ask ('S'), -1 = random
-/// shares: >0 or 0 for random
-/// tick_offset: offset from base_ticks (-999 for realistic random near-touch)
+/// Process one ITCH 5.0 wire packet through all 8 stops (+ live L0 Options Black-Scholes & Greeks).
+/// mode: 0 = Equities Book Imbalance, 1 = Options BS Vol Edge + Delta Risk, 2 = Options Delta-Hedge Gamma Scalper
 L0_EXPORT const char* itch_process_packet(
     int msg_type_idx, int inst_idx, int side_idx, int shares, int tick_offset,
+    int mode, double vol_pct, double ttm_days,
     double max_pos, double max_qty, double max_notional) {
     if (!g_risk_prog) itch_init();
 
@@ -182,7 +188,6 @@ L0_EXPORT const char* itch_process_packet(
     const uint32_t target_ticks = static_cast<uint32_t>(
         std::clamp(static_cast<int>(itch::kBaseTicks[inst]) + off, 100, 1000000));
 
-    // Find an active order ref if Cancel/Execute requested
     uint64_t ref = g_order_ref_seq++;
     if (msg_type_idx == 1 || msg_type_idx == 2) {
         for (uint32_t i = 0; i < itch::FlatOrderBook::kPoolSize; ++i) {
@@ -246,17 +251,51 @@ L0_EXPORT const char* itch_process_packet(
     ++g_ring_head;
     ++g_ring_tail;
 
+    // Quant Pricing: L0 consteval Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs)
+    const uint32_t mid_ticks = (bbo.best_bid_ticks > 0 && bbo.best_ask_ticks > 0)
+        ? ((bbo.best_bid_ticks + bbo.best_ask_ticks) / 2U)
+        : itch::kBaseTicks[found_inst];
+    const double spot = static_cast<double>(mid_ticks) * 0.01;
+    const double strike = static_cast<double>(itch::kBaseTicks[found_inst]) * 0.01;
+    const double T = std::max(ttm_days, 1.0) / 365.0;
+    const double sigma = std::clamp(vol_pct, 5.0, 200.0) * 0.01;
+    auto [fair_px, bs_delta, bs_gamma, bs_vega] = itch::kBlackScholesGreeks(spot, strike, T, 0.045, sigma);
+
+    // Simulated exchange option quote (fair value + realistic +/- $0.35 stale-quote mispricing)
+    const double noise_cents = static_cast<double>(static_cast<int64_t>(next_rng() % 71ULL) - 35);
+    const double fair_cents = fair_px * 100.0;
+    const double mkt_cents = std::max(5.0, std::round(fair_cents + noise_cents));
+    const double edge_cents = fair_cents - mkt_cents;
+
+    // Update live portfolio net Delta from underlying spot & option inventory
+    g_net_delta[found_inst] = static_cast<double>(g_pos[found_inst]) + static_cast<double>(g_opt_pos[found_inst]) * bs_delta;
+
     // Stop 8: Live-compiled L0 Strategy + Pre-Trade Risk + FIX 4.2 encode
-    const std::array<uint64_t, 8> args = {{
-        std::bit_cast<uint64_t>(static_cast<double>(bbo.best_bid_ticks)),
-        std::bit_cast<uint64_t>(static_cast<double>(bbo.best_bid_qty)),
-        std::bit_cast<uint64_t>(static_cast<double>(bbo.best_ask_ticks)),
-        std::bit_cast<uint64_t>(static_cast<double>(bbo.best_ask_qty)),
-        std::bit_cast<uint64_t>(static_cast<double>(g_pos[found_inst])),
-        std::bit_cast<uint64_t>(max_pos),
-        std::bit_cast<uint64_t>(max_qty),
-        std::bit_cast<uint64_t>(max_notional),
-    }};
+    std::array<uint64_t, 8> args{};
+    if (mode == 0) {
+        args = {{
+            std::bit_cast<uint64_t>(static_cast<double>(bbo.best_bid_ticks)),
+            std::bit_cast<uint64_t>(static_cast<double>(bbo.best_bid_qty)),
+            std::bit_cast<uint64_t>(static_cast<double>(bbo.best_ask_ticks)),
+            std::bit_cast<uint64_t>(static_cast<double>(bbo.best_ask_qty)),
+            std::bit_cast<uint64_t>(static_cast<double>(g_pos[found_inst])),
+            std::bit_cast<uint64_t>(max_pos),
+            std::bit_cast<uint64_t>(max_qty),
+            std::bit_cast<uint64_t>(max_notional),
+        }};
+    } else {
+        args = {{
+            std::bit_cast<uint64_t>(static_cast<double>(mid_ticks)),
+            std::bit_cast<uint64_t>(mkt_cents),
+            std::bit_cast<uint64_t>(fair_cents),
+            std::bit_cast<uint64_t>(bs_delta * 100.0),
+            std::bit_cast<uint64_t>(g_net_delta[found_inst]),
+            std::bit_cast<uint64_t>(max_pos), // acts as max_delta in Options modes
+            std::bit_cast<uint64_t>(max_qty),
+            std::bit_cast<uint64_t>(max_notional),
+        }};
+    }
+
     const auto out = g_risk_prog->eval(args);
     const int order_side = static_cast<int>(std::llround(out.as_f64(0)));
     const uint32_t order_qty = static_cast<uint32_t>(std::max(0LL, std::llround(out.as_f64(1))));
@@ -274,20 +313,24 @@ L0_EXPORT const char* itch_process_packet(
         if (fix_len >= 4) {
             fix_csum = static_cast<uint32_t>(std::atoi(fix_str.c_str() + fix_len - 4));
         }
-        g_pos[found_inst] += (order_side == 1) ? static_cast<int64_t>(order_qty) : -static_cast<int64_t>(order_qty);
+        if (mode == 1) {
+            g_opt_pos[found_inst] += (order_side == 1) ? static_cast<int64_t>(order_qty) : -static_cast<int64_t>(order_qty);
+        } else {
+            g_pos[found_inst] += (order_side == 1) ? static_cast<int64_t>(order_qty) : -static_cast<int64_t>(order_qty);
+        }
+        g_net_delta[found_inst] = static_cast<double>(g_pos[found_inst]) + static_cast<double>(g_opt_pos[found_inst]) * bs_delta;
         ++g_orders_fired;
     } else if (reject_mask > 0) {
         ++g_orders_rejected;
     }
 
     const auto audit = g_risk_prog->audit();
+    constexpr auto bs_audit = l0::audit(itch::kBlackScholesGreeks);
 
-    // Build JSON response
     std::ostringstream os;
     os << "{";
-    os << "\"seq\":" << g_seq;
-    os << ",\"wire_len\":" << wire_len;
-    os << ",\"wire_hex\":[";
+    os << "\"seq\":" << g_seq << ",\"mode\":" << mode;
+    os << ",\"wire_len\":" << wire_len << ",\"wire_hex\":[";
     for (std::size_t i = 0; i < wire_len; ++i) {
         if (i) os << ",";
         os << static_cast<int>(wire[i]);
@@ -307,11 +350,8 @@ L0_EXPORT const char* itch_process_packet(
        << "}";
 
     os << ",\"map\":{"
-       << "\"home\":" << home
-       << ",\"slot\":" << found_slot
-       << ",\"probes\":" << probes
-       << ",\"inst_idx\":" << found_inst
-       << ",\"slots\":[";
+       << "\"home\":" << home << ",\"slot\":" << found_slot
+       << ",\"probes\":" << probes << ",\"inst_idx\":" << found_inst << ",\"slots\":[";
     for (std::size_t i = 0; i < itch::kMapCapacity; ++i) {
         if (i) os << ",";
         os << "{\"occ\":" << (g_vis_slots[i].occupied ? 1 : 0)
@@ -320,7 +360,6 @@ L0_EXPORT const char* itch_process_packet(
     }
     os << "]}";
 
-    // L2 Book (top 6 bids + top 6 asks) + 64 pool slots
     os << ",\"book\":{"
        << "\"inst\":\"" << trim_sym(sym_key) << "\""
        << ",\"live\":" << book.live_orders
@@ -353,31 +392,31 @@ L0_EXPORT const char* itch_process_packet(
     }
     os << "]}";
 
-    os << ",\"ring\":{"
-       << "\"head\":" << g_ring_head
-       << ",\"tail\":" << g_ring_tail
-       << ",\"slot\":" << ring_slot
+    os << ",\"ring\":{\"head\":" << g_ring_head << ",\"tail\":" << g_ring_tail << ",\"slot\":" << ring_slot << "}";
+
+    os << ",\"opt\":{"
+       << "\"spot\":" << spot << ",\"strike\":" << strike
+       << ",\"fair\":" << fair_px << ",\"mkt\":" << (mkt_cents * 0.01)
+       << ",\"edge\":" << (edge_cents * 0.01)
+       << ",\"delta\":" << bs_delta << ",\"gamma\":" << bs_gamma << ",\"vega\":" << bs_vega
+       << ",\"net_delta\":" << g_net_delta[found_inst]
+       << ",\"opt_pos\":" << g_opt_pos[found_inst]
+       << ",\"bs_branches\":" << bs_audit.branches
+       << ",\"bs_idivs\":" << bs_audit.idivs
        << "}";
 
     os << ",\"risk\":{"
-       << "\"side\":" << order_side
-       << ",\"qty\":" << order_qty
-       << ",\"px\":" << order_px
+       << "\"side\":" << order_side << ",\"qty\":" << order_qty << ",\"px\":" << order_px
        << ",\"reject_mask\":" << reject_mask
        << ",\"pos\":" << g_pos[found_inst]
-       << ",\"fired_total\":" << g_orders_fired
-       << ",\"rej_total\":" << g_orders_rejected
+       << ",\"fired_total\":" << g_orders_fired << ",\"rej_total\":" << g_orders_rejected
        << ",\"fix\":\"" << json_escape(fix_str) << "\""
-       << ",\"fix_len\":" << fix_len
-       << ",\"fix_csum\":" << fix_csum
+       << ",\"fix_len\":" << fix_len << ",\"fix_csum\":" << fix_csum
        << "}";
 
     os << ",\"audit\":{"
-       << "\"branches\":" << audit.branches
-       << ",\"idivs\":" << audit.idivs
-       << ",\"selects\":" << audit.selects
-       << ",\"regs\":" << audit.regs
-       << ",\"instrs\":" << audit.instrs
+       << "\"branches\":" << audit.branches << ",\"idivs\":" << audit.idivs
+       << ",\"selects\":" << audit.selects << ",\"regs\":" << audit.regs << ",\"instrs\":" << audit.instrs
        << "}";
     os << "}";
 
