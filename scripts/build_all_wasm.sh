@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOCS="${1:-${REPO_ROOT}/docs}"
 
 COMMON_FLAGS=(
-    -O3 -std=c++23 -fwasm-exceptions -fconstexpr-steps=16777216
+    -O3 -msimd128 -std=c++23 -fwasm-exceptions -fconstexpr-steps=16777216
     -I"${REPO_ROOT}/include"
     -s MODULARIZE=1
     -s ALLOW_MEMORY_GROWTH=1

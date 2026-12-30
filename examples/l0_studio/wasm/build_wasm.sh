@@ -8,7 +8,7 @@ OUT_DIR="${1:-${REPO_ROOT}/docs}"
 mkdir -p "${OUT_DIR}"
 
 echo "[1/3] Compiling L0 runtime to WebAssembly..."
-em++ -O3 -std=c++23 -fwasm-exceptions \
+em++ -O3 -msimd128 -std=c++23 -fwasm-exceptions \
     -I"${REPO_ROOT}/include" \
     "${SCRIPT_DIR}/wasm_bridge.cpp" \
     -s MODULARIZE=1 \

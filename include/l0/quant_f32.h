@@ -152,4 +152,157 @@ namespace l0::quant {
 }
 
 } // namespace l0::quant
+
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+
+namespace l0::quant {
+
+[[gnu::always_inline]] inline v128_t wasm_fmadd_f32x4(v128_t a, v128_t b, v128_t c) noexcept {
+    return wasm_f32x4_add(wasm_f32x4_mul(a, b), c);
+}
+
+[[gnu::always_inline]] inline v128_t wasm_fnmadd_f32x4(v128_t a, v128_t b, v128_t c) noexcept {
+    return wasm_f32x4_sub(c, wasm_f32x4_mul(a, b));
+}
+
+[[gnu::always_inline]] inline v128_t fast_sqrt_v(v128_t x) noexcept {
+    return wasm_f32x4_sqrt(x);
+}
+
+[[gnu::always_inline]] inline v128_t fast_rcp_v(v128_t x) noexcept {
+    return wasm_f32x4_div(wasm_f32x4_splat(1.0f), x);
+}
+
+[[gnu::always_inline]] inline v128_t fast_rsqrt_v(v128_t x) noexcept {
+    return wasm_f32x4_div(wasm_f32x4_splat(1.0f), wasm_f32x4_sqrt(x));
+}
+
+[[gnu::always_inline]] inline v128_t fast_exp2_v(v128_t y) noexcept {
+    const v128_t kf = wasm_f32x4_nearest(y);
+    const v128_t f  = wasm_f32x4_sub(y, kf);
+    const v128_t f2 = wasm_f32x4_mul(f, f);
+    const v128_t p01 = wasm_fmadd_f32x4(wasm_f32x4_splat(6.93121138e-1f), f, wasm_f32x4_splat(1.00000008e+0f));
+    const v128_t p23 = wasm_fmadd_f32x4(wasm_f32x4_splat(5.59207820e-2f), f, wasm_f32x4_splat(2.40221092e-1f));
+    const v128_t p   = wasm_fmadd_f32x4(wasm_fmadd_f32x4(wasm_f32x4_splat(9.67589200e-3f), f2, p23), f2, p01);
+    const v128_t ki  = wasm_i32x4_shl(wasm_i32x4_add(wasm_i32x4_trunc_sat_f32x4(kf), wasm_i32x4_splat(127)), 23);
+    return wasm_f32x4_mul(p, ki);
+}
+
+[[gnu::always_inline]] inline v128_t fast_exp_v(v128_t x) noexcept {
+    const v128_t y = wasm_f32x4_mul(x, wasm_f32x4_splat(1.44269504088896341f));
+    return fast_exp2_v(wasm_f32x4_pmax(wasm_f32x4_splat(-126.0f), wasm_f32x4_pmin(wasm_f32x4_splat(127.0f), y)));
+}
+
+[[gnu::always_inline]] inline v128_t fast_log_v(v128_t x) noexcept {
+    x = wasm_f32x4_pmax(x, wasm_f32x4_splat(1e-37f));
+    const v128_t exp_i = wasm_i32x4_sub(wasm_u32x4_shr(x, 23), wasm_i32x4_splat(127));
+    v128_t e = wasm_f32x4_convert_i32x4(exp_i);
+    v128_t m = wasm_v128_or(wasm_v128_and(x, wasm_i32x4_splat(0x007FFFFF)),
+                            wasm_i32x4_splat(0x3F800000));
+    const v128_t big = wasm_f32x4_gt(m, wasm_f32x4_splat(1.41421356237f));
+    m = wasm_v128_bitselect(wasm_f32x4_mul(m, wasm_f32x4_splat(0.5f)), m, big);
+    e = wasm_f32x4_add(e, wasm_v128_and(big, wasm_f32x4_splat(1.0f)));
+
+    const v128_t one = wasm_f32x4_splat(1.0f);
+    const v128_t u   = wasm_f32x4_div(wasm_f32x4_sub(m, one), wasm_f32x4_add(m, one));
+    const v128_t u2  = wasm_f32x4_mul(u, u);
+    const v128_t p   = wasm_fmadd_f32x4(
+        wasm_fmadd_f32x4(wasm_f32x4_splat(0.412615965f), u2, wasm_f32x4_splat(0.666527399f)),
+        u2, wasm_f32x4_splat(2.000000228f));
+    return wasm_fmadd_f32x4(e, wasm_f32x4_splat(0.69314718056f), wasm_f32x4_mul(u, p));
+}
+
+[[gnu::always_inline]] inline v128_t fast_exp_neg_v(v128_t x) noexcept {
+    const v128_t y = wasm_f32x4_mul(x, wasm_f32x4_splat(1.44269504088896341f));
+    return fast_exp2_v(wasm_f32x4_pmax(wasm_f32x4_splat(-126.0f), y));
+}
+
+[[gnu::always_inline]] inline v128_t fast_norm_cdf_v(v128_t x) noexcept {
+    const v128_t xc  = wasm_f32x4_pmax(wasm_f32x4_splat(-5.5f), wasm_f32x4_pmin(wasm_f32x4_splat(5.5f), x));
+    const v128_t x2  = wasm_f32x4_mul(xc, xc);
+    const v128_t x4  = wasm_f32x4_mul(x2, x2);
+    const v128_t p01 = wasm_fmadd_f32x4(wasm_f32x4_splat(3.014651950e-02f), x2, wasm_f32x4_splat(3.989515676e-01f));
+    const v128_t p23 = wasm_fmadd_f32x4(wasm_f32x4_splat(6.409498663e-05f), x2, wasm_f32x4_splat(4.347991812e-03f));
+    const v128_t num = wasm_f32x4_mul(xc, wasm_fmadd_f32x4(p23, x4, p01));
+    const v128_t q01 = wasm_fmadd_f32x4(wasm_f32x4_splat(2.423387404e-01f), x2, wasm_f32x4_splat(1.0f));
+    const v128_t q23 = wasm_fmadd_f32x4(wasm_f32x4_splat(1.517325955e-03f), x2, wasm_f32x4_splat(2.615207265e-02f));
+    const v128_t den = wasm_fmadd_f32x4(wasm_fmadd_f32x4(wasm_f32x4_splat(4.107065837e-06f), x4, q23), x4, q01);
+    return wasm_f32x4_add(wasm_f32x4_div(num, den), wasm_f32x4_splat(0.5f));
+}
+
+[[gnu::always_inline]] inline v128_t fast_expm1_v(v128_t x) noexcept {
+    const v128_t x2 = wasm_f32x4_mul(x, x);
+    v128_t p = wasm_fmadd_f32x4(wasm_f32x4_splat(1.0f / 120.0f), x, wasm_f32x4_splat(1.0f / 24.0f));
+    p = wasm_fmadd_f32x4(p, x, wasm_f32x4_splat(1.0f / 6.0f));
+    p = wasm_fmadd_f32x4(p, x, wasm_f32x4_splat(0.5f));
+    return wasm_fmadd_f32x4(p, x2, x);
+}
+
+[[gnu::always_inline]] inline v128_t fast_sincos_quad_v(v128_t x, int quad_offset) noexcept {
+    const v128_t qf = wasm_f32x4_nearest(wasm_f32x4_mul(x, wasm_f32x4_splat(0.63661977236758134308f)));
+    v128_t r = wasm_fnmadd_f32x4(qf, wasm_f32x4_splat(1.57079625129699707031f), x);
+    r = wasm_fnmadd_f32x4(qf, wasm_f32x4_splat(7.549789948768648e-8f), r);
+    const v128_t r2 = wasm_f32x4_mul(r, r);
+
+    v128_t sp = wasm_fmadd_f32x4(wasm_f32x4_splat(-1.9515295891e-4f), r2, wasm_f32x4_splat(8.3321608736e-3f));
+    sp = wasm_fmadd_f32x4(sp, r2, wasm_f32x4_splat(-1.6666654611e-1f));
+    const v128_t sin_r = wasm_fmadd_f32x4(wasm_f32x4_mul(sp, r2), r, r);
+
+    v128_t cp = wasm_fmadd_f32x4(wasm_f32x4_splat(2.4433157118e-5f), r2, wasm_f32x4_splat(-1.3887316255e-3f));
+    cp = wasm_fmadd_f32x4(cp, r2, wasm_f32x4_splat(4.1666645683e-2f));
+    cp = wasm_fmadd_f32x4(cp, r2, wasm_f32x4_splat(-0.5f));
+    const v128_t cos_r = wasm_fmadd_f32x4(cp, r2, wasm_f32x4_splat(1.0f));
+
+    const v128_t qi = wasm_i32x4_add(wasm_i32x4_trunc_sat_f32x4(qf), wasm_i32x4_splat(quad_offset));
+    const v128_t use_cos = wasm_i32x4_shr(wasm_i32x4_shl(qi, 31), 31);
+    const v128_t sign    = wasm_i32x4_shl(wasm_v128_and(qi, wasm_i32x4_splat(2)), 30);
+    return wasm_v128_xor(wasm_v128_bitselect(cos_r, sin_r, use_cos), sign);
+}
+
+[[gnu::always_inline]] inline v128_t fast_sin_v(v128_t x) noexcept { return fast_sincos_quad_v(x, 0); }
+[[gnu::always_inline]] inline v128_t fast_cos_v(v128_t x) noexcept { return fast_sincos_quad_v(x, 1); }
+
+[[gnu::always_inline]] inline v128_t fast_acos_v(v128_t x) noexcept {
+    const v128_t xc = wasm_f32x4_pmax(wasm_f32x4_splat(-1.0f), wasm_f32x4_pmin(wasm_f32x4_splat(1.0f), x));
+    const v128_t ax = wasm_f32x4_abs(xc);
+    v128_t p = wasm_f32x4_splat(-0.0012624911f);
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat( 0.0066700901f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat(-0.0170881256f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat( 0.0308918810f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat(-0.0501743046f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat( 0.0889789874f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat(-0.2145988016f));
+    p = wasm_fmadd_f32x4(p, ax, wasm_f32x4_splat( 1.5707963050f));
+    const v128_t res = wasm_f32x4_mul(p, wasm_f32x4_sqrt(wasm_f32x4_sub(wasm_f32x4_splat(1.0f), ax)));
+    const v128_t neg = wasm_f32x4_lt(xc, wasm_f32x4_splat(0.0f));
+    return wasm_v128_bitselect(wasm_f32x4_sub(wasm_f32x4_splat(3.14159265358979323846f), res), res, neg);
+}
+
+[[gnu::always_inline]] inline v128_t fast_atan2_v(v128_t y, v128_t x) noexcept {
+    const v128_t sign_bit = wasm_f32x4_splat(-0.0f);
+    const v128_t ax = wasm_f32x4_abs(x);
+    const v128_t ay = wasm_f32x4_abs(y);
+    const v128_t mn = wasm_f32x4_pmin(ax, ay);
+    const v128_t mx = wasm_f32x4_pmax(ax, ay);
+    const v128_t t  = wasm_f32x4_div(mn, wasm_f32x4_pmax(mx, wasm_f32x4_splat(1e-30f)));
+    const v128_t t2 = wasm_f32x4_mul(t, t);
+    v128_t p = wasm_f32x4_splat( 0.0028662257f);
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat(-0.0161657367f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat( 0.0429096138f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat(-0.0752896400f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat( 0.1065626393f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat(-0.1420889944f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat( 0.1999355085f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat(-0.3333314528f));
+    p = wasm_fmadd_f32x4(p, t2, wasm_f32x4_splat( 1.0f));
+    v128_t r = wasm_f32x4_mul(t, p);
+    const v128_t swap_m = wasm_f32x4_gt(ay, ax);
+    r = wasm_v128_bitselect(wasm_f32x4_sub(wasm_f32x4_splat(1.57079632679489661923f), r), r, swap_m);
+    const v128_t neg_x = wasm_f32x4_lt(x, wasm_f32x4_splat(0.0f));
+    r = wasm_v128_bitselect(wasm_f32x4_sub(wasm_f32x4_splat(3.14159265358979323846f), r), r, neg_x);
+    return wasm_v128_xor(r, wasm_v128_and(y, sign_bit));
+}
+
+} // namespace l0::quant
 #endif

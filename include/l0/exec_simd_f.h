@@ -13,16 +13,23 @@
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
 #endif
 
 namespace l0 {
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__wasm_simd128__)
 
 namespace detail {
 
+#if defined(__AVX2__)
 struct SimdF32 { __m256 v; };
 struct SimdF64 { __m256d v; };
+#else
+struct SimdF32 { v128_t v; };
+struct SimdF64 {};
+#endif
 
 template <typename VecT>
 struct SimdOps;
@@ -43,8 +50,13 @@ template <Inst I, std::size_t NRegs, typename VecT>
     if constexpr (I.op == Op::Nop || I.op == Op::Ret) {
         // nothing
     } else if constexpr (I.op == Op::LoadImm) {
-        if constexpr (is_float_type(I.type)) r[I.dst] = Ops::set1(std::bit_cast<double>(I.imm));
-        else r[I.dst] = Ops::set1_i(I.imm);
+        if constexpr (is_float_type(I.type)) {
+            constexpr double kImm = std::bit_cast<double>(I.imm);
+            r[I.dst] = Ops::set1(kImm);
+        } else {
+            constexpr uint64_t kImm = I.imm;
+            r[I.dst] = Ops::set1_i(kImm);
+        }
     } else if constexpr (I.op == Op::Mov) {
         r[I.dst] = r[I.src1];
     } else if constexpr (I.op == Op::Add) {

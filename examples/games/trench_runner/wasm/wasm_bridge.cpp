@@ -18,7 +18,7 @@
 
 namespace {
 
-constexpr int kW = 320, kH = 180, kPix = kW * kH;
+constexpr int kW = 240, kH = 135, kPix = kW * kH;
 std::array<float, kPix> g_rdx{}, g_rdy{}, g_rdz{};
 std::array<float, kPix> g_out_r{}, g_out_g{}, g_out_b{};
 std::array<uint8_t, kPix * 4> g_rgba{};

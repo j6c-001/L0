@@ -23,6 +23,15 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     [[nodiscard]] constexpr double operator[](std::size_t i) const noexcept { return v[i]; }
 };
 
+/// Hardware FMA when available; plain `a * b + c` otherwise (avoids slow software libm `fma()` on WASM/non-FMA).
+[[gnu::always_inline]] inline double fma_fast(double a, double b, double c) noexcept {
+#if defined(__FMA__) || defined(__FMA4__) || defined(__ARM_FEATURE_FMA)
+    return std::fma(a, b, c);
+#else
+    return a * b + c;
+#endif
+}
+
 /// Scalar Estrin FMA polynomial fast_exp(x) (range reduction + degree-10 polynomial, < 1e-12 rel err).
 [[gnu::always_inline]] inline double fast_exp(double x) noexcept {
     constexpr double kInvLn2 = 1.44269504088896340736;
@@ -50,16 +59,16 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     const double r2 = r * r;
     const double r4 = r2 * r2;
     const double r8 = r4 * r4;
-    const double p01 = std::fma(c1, r, c0);
-    const double p23 = std::fma(c3, r, c2);
-    const double p45 = std::fma(c5, r, c4);
-    const double p67 = std::fma(c7, r, c6);
-    const double p89 = std::fma(c9, r, c8);
-    const double p03 = std::fma(p23, r2, p01);
-    const double p47 = std::fma(p67, r2, p45);
-    const double p8a = std::fma(c10, r2, p89);
-    const double p07 = std::fma(p47, r4, p03);
-    const double poly = std::fma(p8a, r8, p07);
+    const double p01 = fma_fast(c1, r, c0);
+    const double p23 = fma_fast(c3, r, c2);
+    const double p45 = fma_fast(c5, r, c4);
+    const double p67 = fma_fast(c7, r, c6);
+    const double p89 = fma_fast(c9, r, c8);
+    const double p03 = fma_fast(p23, r2, p01);
+    const double p47 = fma_fast(p67, r2, p45);
+    const double p8a = fma_fast(c10, r2, p89);
+    const double p07 = fma_fast(p47, r4, p03);
+    const double poly = fma_fast(p8a, r8, p07);
 
     const uint64_t scale_bits = static_cast<uint64_t>(k + 1023) << 52;
     return poly * std::bit_cast<double>(scale_bits);
@@ -89,12 +98,12 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     constexpr double a3 = 1.0 / 7.0;
     constexpr double a4 = 1.0 / 9.0;
 
-    const double q01 = std::fma(a1, t2, a0);
-    const double q23 = std::fma(a3, t2, a2);
-    const double q03 = std::fma(q23, t4, q01);
-    const double poly = std::fma(a4, t4 * t4, q03);
+    const double q01 = fma_fast(a1, t2, a0);
+    const double q23 = fma_fast(a3, t2, a2);
+    const double q03 = fma_fast(q23, t4, q01);
+    const double poly = fma_fast(a4, t4 * t4, q03);
 
-    return std::fma(static_cast<double>(e), kLn2, 2.0 * t * poly);
+    return fma_fast(static_cast<double>(e), kLn2, 2.0 * t * poly);
 }
 
 [[gnu::always_inline]] inline double fast_sqrt(double x) noexcept {
@@ -110,13 +119,13 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     const double xc = x > 1.0 ? 1.0 : (x < -1.0 ? -1.0 : x);
     const double ax = xc < 0.0 ? -xc : xc;
     double p = -0.0012624911;
-    p = std::fma(p, ax,  0.0066700901);
-    p = std::fma(p, ax, -0.0170881256);
-    p = std::fma(p, ax,  0.0308918810);
-    p = std::fma(p, ax, -0.0501743046);
-    p = std::fma(p, ax,  0.0889789874);
-    p = std::fma(p, ax, -0.2145988016);
-    p = std::fma(p, ax,  1.5707963050);
+    p = fma_fast(p, ax,  0.0066700901);
+    p = fma_fast(p, ax, -0.0170881256);
+    p = fma_fast(p, ax,  0.0308918810);
+    p = fma_fast(p, ax, -0.0501743046);
+    p = fma_fast(p, ax,  0.0889789874);
+    p = fma_fast(p, ax, -0.2145988016);
+    p = fma_fast(p, ax,  1.5707963050);
     const double res = p * fast_sqrt(1.0 - ax);
     return (xc < 0.0) ? (3.14159265358979323846 - res) : res;
 }
@@ -130,14 +139,14 @@ struct alignas(hw::VEC_BYTES) SimdVec {
     const double t  = mn / (mx > 1e-30 ? mx : 1e-30);
     const double t2 = t * t;
     double p =  0.0028662257;
-    p = std::fma(p, t2, -0.0161657367);
-    p = std::fma(p, t2,  0.0429096138);
-    p = std::fma(p, t2, -0.0752896400);
-    p = std::fma(p, t2,  0.1065626393);
-    p = std::fma(p, t2, -0.1420889944);
-    p = std::fma(p, t2,  0.1999355085);
-    p = std::fma(p, t2, -0.3333314528);
-    p = std::fma(p, t2,  1.0);
+    p = fma_fast(p, t2, -0.0161657367);
+    p = fma_fast(p, t2,  0.0429096138);
+    p = fma_fast(p, t2, -0.0752896400);
+    p = fma_fast(p, t2,  0.1065626393);
+    p = fma_fast(p, t2, -0.1420889944);
+    p = fma_fast(p, t2,  0.1999355085);
+    p = fma_fast(p, t2, -0.3333314528);
+    p = fma_fast(p, t2,  1.0);
     double r = t * p;
     if (ay > ax) r = 1.57079632679489661923 - r;
     if (x < 0.0) r = 3.14159265358979323846 - r;

@@ -34,7 +34,7 @@
     <a href="../horde_survivor/">Horde Survivor</a>
   </nav>
   <div class="stage">
-    <canvas id="cv" width="320" height="180"></canvas>
+    <canvas id="cv" width="240" height="135"></canvas>
     <div id="hud" class="hud">Loading WASM...</div>
     <div id="over" class="over">
       <h1>HULL BREACH</h1>
@@ -47,8 +47,9 @@
 <script src="trench_runner.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const ctx = $('cv').getContext('2d');
 const keys = {};
-let mod = null, lastT = performance.now(), fps = 60;
+let mod = null, cvW = 240, cvH = 135, lastT = performance.now(), fps = 60;
 
 window.addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -71,9 +72,8 @@ function frame(now) {
   const F = keys.Space ? 1 : 0;
 
   const ptr = mod.ccall('trench_step', 'number', ['number','number','number','number','number','number'], [dt, L, R, U, D, F]);
-  const w = 320, h = 180;
-  const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, w * h * 4), w, h);
-  $('cv').getContext('2d').putImageData(img, 0, 0);
+  const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, cvW * cvH * 4), cvW, cvH);
+  ctx.putImageData(img, 0, 0);
 
   const dist = mod.ccall('trench_dist', 'number', [], []);
   const spd  = mod.ccall('trench_speed', 'number', [], []);
@@ -87,6 +87,10 @@ function frame(now) {
 
 createTrenchRunner().then(m => {
   mod = m;
+  cvW = mod.ccall('trench_width', 'number', [], []);
+  cvH = mod.ccall('trench_height', 'number', [], []);
+  $('cv').width = cvW;
+  $('cv').height = cvH;
   mod.ccall('trench_reset', null, [], []);
   requestAnimationFrame(frame);
 });

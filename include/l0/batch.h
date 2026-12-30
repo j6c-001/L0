@@ -523,7 +523,7 @@ template <CompiledIR IR, typename... InFields, typename... OutFields, typename..
     }, outs.fields);
 }
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__wasm_simd128__)
 template <CompiledIR IR, std::size_t StartPC, std::size_t Streams, typename VecT, std::size_t NRegs, std::size_t... Is>
 [[gnu::always_inline]] inline void run_straight_line_simd_multi(
     std::array<std::array<VecT, NRegs>, Streams>& vregs,
@@ -602,7 +602,8 @@ requires (Streams >= 1 && sizeof...(Uniforms) == IR.uniform_param_count)
     Uniforms... uniforms) noexcept {
     if (n <= 0) return;
     int i = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__wasm_simd128__)
+    if constexpr (requires { detail::SimdOps<VecT>::kLanes; }) {
     using Ops = detail::SimdOps<VecT>;
     constexpr int kLanes = static_cast<int>(Ops::kLanes);
     constexpr int kStride = static_cast<int>(Streams) * kLanes;
@@ -627,6 +628,7 @@ requires (Streams >= 1 && sizeof...(Uniforms) == IR.uniform_param_count)
         detail::soa_load_stream_simd<IR>(vregs, i, ins, uniforms...);
         detail::run_straight_line_simd_range<IR, 0>(vregs, std::make_index_sequence<kHotEnd>{});
         detail::soa_store_stream_simd<IR>(vregs, i, outs);
+    }
     }
 #endif
     for (; i < n; ++i) {
