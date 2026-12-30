@@ -46,7 +46,7 @@ em++ "${COMMON_FLAGS[@]}" \
     -o "${DOCS}/trench_runner/trench_runner.js"
 cp "${REPO_ROOT}/examples/games/trench_runner/wasm/index.html" "${DOCS}/trench_runner/index.html"
 
-echo "=== [5/5] Horde Survivor ==="
+echo "=== [5/6] Horde Survivor ==="
 mkdir -p "${DOCS}/horde_survivor"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/games/horde_survivor/wasm/wasm_bridge.cpp" \
@@ -55,6 +55,16 @@ em++ "${COMMON_FLAGS[@]}" \
     -s EXPORTED_RUNTIME_METHODS='["ccall","HEAPF32"]' \
     -o "${DOCS}/horde_survivor/horde_survivor.js"
 cp "${REPO_ROOT}/examples/games/horde_survivor/wasm/index.html" "${DOCS}/horde_survivor/index.html"
+
+echo "=== [6/6] ITCH 5.0 Pipeline ==="
+mkdir -p "${DOCS}/itch_pipeline"
+em++ "${COMMON_FLAGS[@]}" \
+    "${REPO_ROOT}/examples/itch_pipeline/wasm/wasm_bridge.cpp" \
+    -s EXPORT_NAME="createItchPipeline" \
+    -s EXPORTED_FUNCTIONS='["_itch_init","_itch_default_kernel","_itch_compile_risk","_itch_process_packet"]' \
+    -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
+    -o "${DOCS}/itch_pipeline/itch_pipeline.js"
+cp "${REPO_ROOT}/examples/itch_pipeline/wasm/index.html" "${DOCS}/itch_pipeline/index.html"
 
 echo "=== Summary ==="
 du -sh "${DOCS}" "${DOCS}"/*

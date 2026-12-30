@@ -1347,9 +1347,11 @@ template <Inst I, std::size_t NRegs>
         r[I.dst] = std::bit_cast<uint64_t>(std::bit_cast<double>(r[I.src1]) / std::bit_cast<double>(r[I.src2]));
 #if L0_HAS_MAGIC_DIV
     } else if constexpr (I.op == Op::MagicDivU64) {
-        r[I.dst] = I.magic.div(r[I.src1]);
+        constexpr auto kMagic = I.magic;
+        r[I.dst] = kMagic.div(r[I.src1]);
     } else if constexpr (I.op == Op::MagicModU64) {
-        r[I.dst] = I.magic.mod(r[I.src1]);
+        constexpr auto kMagic = I.magic;
+        r[I.dst] = kMagic.mod(r[I.src1]);
 #endif
     } else if constexpr (I.op == Op::ShrImm) {
         r[I.dst] = r[I.src1] >> I.imm;
