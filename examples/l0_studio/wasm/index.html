@@ -11,9 +11,11 @@
     --red: #f87171; --amber: #fbbf24;
   }
   * { box-sizing: border-box; }
-  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
-  .app { display:grid; grid-template-rows:44px 1fr; height:100vh; }
-  header { display:flex; align-items:center; gap:8px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--border); }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:44px 1fr; height:100vh; height:100dvh; }
+  header { display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  header::-webkit-scrollbar { display:none; }
+  header > * { flex-shrink:0; }
   .nav-links { display:flex; align-items:center; gap:4px; margin-left:6px; padding-left:10px; border-left:1px solid var(--border); }
   .nav-links a { color:var(--muted); text-decoration:none; padding:3px 8px; border-radius:5px; font-size:12px; }
   .nav-links a:hover { color:#fff; background:#1c2533; }
@@ -78,9 +80,22 @@
   canvas.plot { width:100%; height:180px; background:#090d12; border:1px solid var(--border); border-radius:8px; display:block; margin-bottom:10px; }
   .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
   select, input.small { background:var(--panel); border:1px solid var(--border); color:var(--text); border-radius:5px; padding:4px 6px; font-size:12px; }
+  .mob-bar { display:none; background:var(--panel); border-top:1px solid var(--border); }
+  .mob-bar button { flex:1; border:none; border-radius:0; background:transparent; color:var(--muted); padding:10px 6px; font-size:12px; font-weight:600; }
+  .mob-bar button.active { color:var(--accent); box-shadow:inset 0 2px 0 var(--accent); background:#172538; }
+  @media (max-width:768px) {
+    .app { grid-template-rows:44px 1fr 42px; }
+    .main { grid-template-columns:1fr; }
+    .sidebar, .pane { display:none; border-right:none; }
+    body.m-examples .sidebar { display:flex; }
+    body.m-editor .pane-editor { display:flex; }
+    body.m-output .pane-output { display:flex; }
+    .mob-bar { display:flex; }
+    .pane-bar { flex-wrap:wrap; }
+  }
 </style>
 </head>
-<body>
+<body class="m-editor">
 <div class="app">
   <header>
     <span class="logo">L0 Studio</span>
@@ -106,7 +121,7 @@
       <div id="tree" class="tree"></div>
     </aside>
 
-    <section class="pane">
+    <section class="pane pane-editor">
       <div class="pane-bar">
         <span id="curPath" class="filepath">scratch.l0</span>
         <div class="spacer"></div>
@@ -119,7 +134,7 @@
       <div id="errBanner" class="err-banner"></div>
     </section>
 
-    <section class="pane">
+    <section class="pane pane-output">
       <div class="pane-bar">
         <div class="tabs">
           <div class="tab active" data-tab="cpp">Generated C++</div>
@@ -153,6 +168,11 @@
         <pre id="traceOut" class="out" style="display:none;flex:1;min-height:140px;overflow:auto;border:1px solid var(--border);padding:8px;border-radius:6px"></pre>
       </div>
     </section>
+  </div>
+  <div id="mobBar" class="mob-bar">
+    <button data-m="examples">Examples</button>
+    <button data-m="editor" class="active">Editor</button>
+    <button data-m="output">Output</button>
   </div>
 </div>
 
@@ -467,6 +487,17 @@ function drawPlot(pts) {
     loadSource(examples.files[0].path, examples.files[0].source);
   }
 })();
+
+// Mobile pane switcher (< 768px)
+function setMobPane(name) {
+  document.body.classList.remove('m-examples', 'm-editor', 'm-output');
+  document.body.classList.add('m-' + name);
+  document.querySelectorAll('#mobBar button').forEach(b => b.classList.toggle('active', b.dataset.m === name));
+}
+document.querySelectorAll('#mobBar button').forEach(b => { b.onclick = () => setMobPane(b.dataset.m); });
+$('tree').addEventListener('click', e => {
+  if (e.target.closest('.item') && window.innerWidth <= 768) setMobPane('editor');
+});
 </script>
 </body>
 </html>

@@ -2,22 +2,29 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>L0 Horde Survivor — Swarm Simulation Game (WASM)</title>
 <style>
   :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; }
   * { box-sizing:border-box; }
-  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
-  .app { display:grid; grid-template-rows:42px 42px 1fr; height:100vh; }
-  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
-  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
-  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:42px auto 1fr; height:100vh; height:100dvh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 12px; background:#0b1018; border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  nav::-webkit-scrollbar { display:none; }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:6px; font-size:14px; flex-shrink:0; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; flex-shrink:0; }
   nav a:hover { color:#fff; background:#182232; }
   nav a.active { color:#fff; background:#0284c7; font-weight:600; }
-  .bar { display:flex; align-items:center; gap:12px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--border); font:12px ui-monospace,monospace; }
-  button { background:#0284c7; color:#fff; border:none; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; }
-  .stage { position:relative; background:#05070c; }
-  canvas { width:100%; height:100%; display:block; }
+  .bar { display:flex; align-items:center; gap:10px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--border); font:12px ui-monospace,monospace; flex-wrap:wrap; }
+  button { background:#0284c7; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  .stage { position:relative; background:#05070c; touch-action:none; user-select:none; -webkit-user-select:none; overflow:hidden; }
+  canvas { width:100%; height:100%; display:block; object-fit:contain; touch-action:none; }
+  .joy-base { position:absolute; width:112px; height:112px; margin:-56px 0 0 -56px; border-radius:50%; border:2px solid rgba(52,211,153,.45); background:rgba(8,15,28,.35); pointer-events:none; display:none; z-index:10; }
+  .joy-knob { position:absolute; left:50%; top:50%; width:44px; height:44px; margin:-22px 0 0 -22px; border-radius:50%; background:rgba(52,211,153,.65); border:2px solid rgba(255,255,255,.55); }
+  .touch-hint { position:absolute; left:14px; bottom:14px; font:11px ui-monospace,monospace; color:rgba(148,163,184,.75); pointer-events:none; display:none; }
+  body.touch .touch-hint { display:block; }
+  @media (pointer:coarse) { .touch-hint { display:block; } }
+  @media (max-width:640px) { .bar { font-size:11px; gap:8px; } }
 </style>
 </head>
 <body>
@@ -33,17 +40,24 @@
   <div class="bar">
     <span id="stats">Loading WASM...</span>
     <span style="flex:1"></span>
-    <label style="color:var(--muted)">Enemies <input id="cnt" type="range" min="1000" max="12000" step="1000" value="4000" style="width:90px;vertical-align:middle"></label>
-    <button id="btnReset">Restart (R)</button>
+    <label style="color:var(--muted)">Enemies <input id="cnt" type="range" min="1000" max="12000" step="1000" value="4000" style="width:84px;vertical-align:middle"></label>
+    <button id="btnReset">Restart</button>
   </div>
-  <div class="stage"><canvas id="cv" width="1200" height="720"></canvas></div>
+  <div id="stage" class="stage">
+    <canvas id="cv" width="1200" height="720"></canvas>
+    <div id="joyBase" class="joy-base"><div id="joyKnob" class="joy-knob"></div></div>
+    <div class="touch-hint">Drag anywhere to dodge (auto-homing missiles)</div>
+  </div>
 </div>
 
 <script src="horde_survivor.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const ctx = $('cv').getContext('2d');
 const keys = {};
+const touch = { L: 0, R: 0, U: 0, D: 0 };
 let mod = null, lastT = performance.now(), fps = 60;
+let isTouch = window.matchMedia('(pointer: coarse)').matches;
 
 window.addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -53,16 +67,66 @@ window.addEventListener('keyup', e => { keys[e.code] = false; });
 $('btnReset').onclick = () => { if (mod) mod.ccall('horde_reset', null, ['number'], [parseInt($('cnt').value, 10)]); };
 $('cnt').onchange = () => { if (mod) mod.ccall('horde_reset', null, ['number'], [parseInt($('cnt').value, 10)]); };
 
+// Touch-anywhere virtual thumbstick
+const stage = $('stage'), joyBase = $('joyBase'), joyKnob = $('joyKnob');
+let joyId = null, joyX = 0, joyY = 0;
+const JOY_MAX = 44, JOY_DEAD = 10;
+
+stage.addEventListener('touchstart', e => {
+  if (!isTouch) { isTouch = true; document.body.classList.add('touch'); }
+  if (joyId !== null) return;
+  const t = e.changedTouches[0];
+  const rect = stage.getBoundingClientRect();
+  joyId = t.identifier;
+  joyX = t.clientX - rect.left;
+  joyY = t.clientY - rect.top;
+  joyBase.style.left = joyX + 'px';
+  joyBase.style.top = joyY + 'px';
+  joyKnob.style.transform = 'translate(0px,0px)';
+  joyBase.style.display = 'block';
+}, { passive: true });
+
+stage.addEventListener('touchmove', e => {
+  if (joyId === null) return;
+  const rect = stage.getBoundingClientRect();
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      e.preventDefault();
+      let dx = (t.clientX - rect.left) - joyX;
+      let dy = (t.clientY - rect.top) - joyY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > JOY_MAX) { dx = dx / dist * JOY_MAX; dy = dy / dist * JOY_MAX; }
+      joyKnob.style.transform = `translate(${dx}px,${dy}px)`;
+      touch.L = dx < -JOY_DEAD ? 1 : 0;
+      touch.R = dx >  JOY_DEAD ? 1 : 0;
+      touch.U = dy < -JOY_DEAD ? 1 : 0;
+      touch.D = dy >  JOY_DEAD ? 1 : 0;
+    }
+  }
+}, { passive: false });
+
+function endJoy(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      joyId = null;
+      touch.L = touch.R = touch.U = touch.D = 0;
+      joyBase.style.display = 'none';
+    }
+  }
+}
+stage.addEventListener('touchend', endJoy, { passive: true });
+stage.addEventListener('touchcancel', endJoy, { passive: true });
+
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - lastT) * 0.001, 0.05);
   lastT = now; fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
   if (!mod) return;
 
-  const L = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
-  const R = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
-  const U = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
-  const D = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
+  const L = (keys.KeyA || keys.ArrowLeft  || touch.L) ? 1 : 0;
+  const R = (keys.KeyD || keys.ArrowRight || touch.R) ? 1 : 0;
+  const U = (keys.KeyW || keys.ArrowUp    || touch.U) ? 1 : 0;
+  const D = (keys.KeyS || keys.ArrowDown  || touch.D) ? 1 : 0;
   mod.ccall('horde_step', null, ['number','number','number','number','number'], [dt, L, R, U, D]);
 
   const n  = mod.ccall('horde_n_enemies', 'number', [], []);
@@ -79,31 +143,28 @@ function frame(now) {
   const hp = mod.ccall('horde_hp', 'number', [], []);
   const kills = mod.ccall('horde_kills', 'number', [], []);
 
-  const ctx = $('cv').getContext('2d');
   ctx.fillStyle = '#060812';
   ctx.fillRect(0, 0, 1200, 720);
 
-  // Enemies
   ctx.fillStyle = '#f43f5e';
   for (let i = 0; i < n; i++) ctx.fillRect(ex[i] - 1.5, ey[i] - 1.5, 3, 3);
 
-  // Explosion particles
   ctx.fillStyle = '#fbbf24';
   for (let i = 0; i < 1024; i++) {
     if (pl[i] > 0) ctx.fillRect(px[i] - 2, py[i] - 2, 4, 4);
   }
 
-  // Homing missiles
   ctx.fillStyle = '#38bdf8';
   for (let i = 0; i < 128; i++) {
     if (bl[i] > 0) ctx.fillRect(bx[i] - 3, by[i] - 3, 6, 6);
   }
 
-  // Player
   ctx.fillStyle = hp > 0 ? '#34d399' : '#64748b';
   ctx.beginPath(); ctx.arc(hx, hy, 8, 0, Math.PI * 2); ctx.fill();
 
-  $('stats').textContent = `ENEMIES: ${n}  |  KILLS: ${kills}  |  HP: ${hp.toFixed(0)}%  |  ${fps.toFixed(0)} FPS  |  WASD/Arrows: Dodge (Auto-Homing Missiles)`;
+  $('stats').textContent = isTouch
+    ? `ENEMIES: ${n} | KILLS: ${kills} | HP: ${hp.toFixed(0)}% | ${fps.toFixed(0)} FPS`
+    : `ENEMIES: ${n}  |  KILLS: ${kills}  |  HP: ${hp.toFixed(0)}%  |  ${fps.toFixed(0)} FPS  |  WASD/Arrows: Dodge (Auto-Homing Missiles)`;
 }
 
 createHordeSurvivor().then(m => {

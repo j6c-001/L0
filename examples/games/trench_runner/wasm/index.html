@@ -2,25 +2,40 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>L0 Trench Runner — 3D CPU SDF Raymarcher (WASM)</title>
 <style>
   :root { --bg:#080b12; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; }
   * { box-sizing:border-box; }
-  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
-  .app { display:grid; grid-template-rows:42px 1fr; height:100vh; }
-  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
-  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
-  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:42px 1fr; height:100vh; height:100dvh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 12px; background:#0b1018; border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  nav::-webkit-scrollbar { display:none; }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:6px; font-size:14px; flex-shrink:0; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; flex-shrink:0; }
   nav a:hover { color:#fff; background:#182232; }
   nav a.active { color:#fff; background:#0284c7; font-weight:600; }
-  .stage { position:relative; background:#000; display:flex; align-items:center; justify-content:center; }
-  canvas { width:100%; height:100%; object-fit:contain; image-rendering:auto; }
-  .hud { position:absolute; top:14px; left:16px; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:8px 12px; border-radius:8px; font:12px ui-monospace,monospace; }
-  .over { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; background:rgba(10,4,14,.65); }
+  .stage { position:relative; background:#000; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none; -webkit-user-select:none; overflow:hidden; }
+  canvas { width:100%; height:100%; object-fit:contain; image-rendering:auto; touch-action:none; }
+  .hud { position:absolute; top:10px; left:12px; right:12px; max-width:max-content; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font:12px ui-monospace,monospace; pointer-events:none; }
+  .over { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; background:rgba(10,4,14,.65); z-index:20; }
   .over.show { display:flex; }
   .over h1 { margin:0; font-size:32px; color:#f472b6; letter-spacing:.08em; }
-  button { background:#0284c7; color:#fff; border:none; border-radius:8px; padding:8px 18px; font-size:14px; font-weight:600; cursor:pointer; }
+  button { background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px 22px; font-size:14px; font-weight:600; cursor:pointer; }
+  .joy-base { position:absolute; width:112px; height:112px; margin:-56px 0 0 -56px; border-radius:50%; border:2px solid rgba(56,189,248,.45); background:rgba(8,15,28,.35); pointer-events:none; display:none; z-index:10; }
+  .joy-knob { position:absolute; left:50%; top:50%; width:44px; height:44px; margin:-22px 0 0 -22px; border-radius:50%; background:rgba(56,189,248,.65); border:2px solid rgba(255,255,255,.55); }
+  .fire-btn { position:absolute; right:22px; bottom:24px; width:78px; height:78px; border-radius:50%; border:2px solid rgba(244,114,182,.75); background:rgba(244,114,182,.22); color:#fbcfe8; font:700 13px ui-monospace,monospace; display:none; align-items:center; justify-content:center; z-index:12; touch-action:none; }
+  .fire-btn.active { background:rgba(244,114,182,.55); transform:scale(0.95); }
+  .touch-hint { position:absolute; left:16px; bottom:16px; font:11px ui-monospace,monospace; color:rgba(148,163,184,.75); pointer-events:none; display:none; }
+  body.touch .fire-btn { display:flex; }
+  body.touch .touch-hint { display:block; }
+  @media (pointer:coarse) {
+    .fire-btn { display:flex; }
+    .touch-hint { display:block; }
+  }
+  @media (max-width:640px) {
+    .hud { font-size:11px; padding:5px 8px; }
+  }
 </style>
 </head>
 <body>
@@ -33,13 +48,16 @@
     <a href="../trench_runner/" class="active">Trench Runner</a>
     <a href="../horde_survivor/">Horde Survivor</a>
   </nav>
-  <div class="stage">
+  <div id="stage" class="stage">
     <canvas id="cv" width="240" height="135"></canvas>
     <div id="hud" class="hud">Loading WASM...</div>
+    <div id="joyBase" class="joy-base"><div id="joyKnob" class="joy-knob"></div></div>
+    <div class="touch-hint">Drag left to steer</div>
+    <div id="fireBtn" class="fire-btn">FIRE</div>
     <div id="over" class="over">
       <h1>HULL BREACH</h1>
       <div id="finalScore" style="font:15px ui-monospace,monospace;color:#cbd5e1"></div>
-      <button id="btnRestart">Fly Again (R)</button>
+      <button id="btnRestart">Fly Again</button>
     </div>
   </div>
 </div>
@@ -49,7 +67,9 @@
 const $ = id => document.getElementById(id);
 const ctx = $('cv').getContext('2d');
 const keys = {};
+const touch = { L: 0, R: 0, U: 0, D: 0, F: 0 };
 let mod = null, cvW = 240, cvH = 135, lastT = performance.now(), fps = 60;
+let isTouch = window.matchMedia('(pointer: coarse)').matches;
 
 window.addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -58,6 +78,67 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 $('btnRestart').onclick = () => { if (mod) { mod.ccall('trench_reset', null, [], []); $('over').classList.remove('show'); } };
 
+// Floating virtual thumbstick + dedicated FIRE pad (multi-touch safe)
+const stage = $('stage'), joyBase = $('joyBase'), joyKnob = $('joyKnob'), fireBtn = $('fireBtn');
+let joyId = null, joyX = 0, joyY = 0, fireId = null;
+const JOY_MAX = 44, JOY_DEAD = 12;
+
+function enableTouchUI() {
+  if (!isTouch) { isTouch = true; document.body.classList.add('touch'); }
+}
+
+stage.addEventListener('touchstart', e => {
+  enableTouchUI();
+  const rect = stage.getBoundingClientRect();
+  for (const t of e.changedTouches) {
+    if (t.target === fireBtn || fireBtn.contains(t.target)) {
+      fireId = t.identifier; touch.F = 1; fireBtn.classList.add('active');
+    } else if (joyId === null && !t.target.closest('button')) {
+      joyId = t.identifier;
+      joyX = t.clientX - rect.left;
+      joyY = t.clientY - rect.top;
+      joyBase.style.left = joyX + 'px';
+      joyBase.style.top = joyY + 'px';
+      joyKnob.style.transform = 'translate(0px,0px)';
+      joyBase.style.display = 'block';
+    }
+  }
+}, { passive: true });
+
+stage.addEventListener('touchmove', e => {
+  if (joyId === null) return;
+  const rect = stage.getBoundingClientRect();
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      e.preventDefault();
+      let dx = (t.clientX - rect.left) - joyX;
+      let dy = (t.clientY - rect.top) - joyY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > JOY_MAX) { dx = dx / dist * JOY_MAX; dy = dy / dist * JOY_MAX; }
+      joyKnob.style.transform = `translate(${dx}px,${dy}px)`;
+      touch.L = dx < -JOY_DEAD ? 1 : 0;
+      touch.R = dx >  JOY_DEAD ? 1 : 0;
+      touch.U = dy < -JOY_DEAD ? 1 : 0;
+      touch.D = dy >  JOY_DEAD ? 1 : 0;
+    }
+  }
+}, { passive: false });
+
+function endTouches(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      joyId = null;
+      touch.L = touch.R = touch.U = touch.D = 0;
+      joyBase.style.display = 'none';
+    }
+    if (t.identifier === fireId) {
+      fireId = null; touch.F = 0; fireBtn.classList.remove('active');
+    }
+  }
+}
+stage.addEventListener('touchend', endTouches, { passive: true });
+stage.addEventListener('touchcancel', endTouches, { passive: true });
+
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - lastT) * 0.001, 0.05);
@@ -65,11 +146,11 @@ function frame(now) {
   fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
   if (!mod) return;
 
-  const L = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
-  const R = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
-  const U = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
-  const D = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
-  const F = keys.Space ? 1 : 0;
+  const L = (keys.KeyA || keys.ArrowLeft  || touch.L) ? 1 : 0;
+  const R = (keys.KeyD || keys.ArrowRight || touch.R) ? 1 : 0;
+  const U = (keys.KeyW || keys.ArrowUp    || touch.U) ? 1 : 0;
+  const D = (keys.KeyS || keys.ArrowDown  || touch.D) ? 1 : 0;
+  const F = (keys.Space || touch.F) ? 1 : 0;
 
   const ptr = mod.ccall('trench_step', 'number', ['number','number','number','number','number','number'], [dt, L, R, U, D, F]);
   const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, cvW * cvH * 4), cvW, cvH);
@@ -78,7 +159,9 @@ function frame(now) {
   const dist = mod.ccall('trench_dist', 'number', [], []);
   const spd  = mod.ccall('trench_speed', 'number', [], []);
   const dead = mod.ccall('trench_dead', 'number', [], []);
-  $('hud').textContent = `DIST: ${dist.toFixed(0)}m  |  SPEED: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS (L0 18-step SDF)  |  WASD/Arrows: Fly · Space: Plasma · R: Reset`;
+  $('hud').textContent = isTouch
+    ? `DIST: ${dist.toFixed(0)}m  |  SPD: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS`
+    : `DIST: ${dist.toFixed(0)}m  |  SPEED: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS (L0 18-step SDF)  |  WASD/Arrows: Fly · Space: Plasma · R: Reset`;
   if (dead) {
     $('finalScore').textContent = `Distance: ${dist.toFixed(0)} m`;
     $('over').classList.add('show');

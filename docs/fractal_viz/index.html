@@ -2,33 +2,41 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>L0 Fractal Explorer — Live WebAssembly Demo</title>
 <style>
   :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
   * { box-sizing:border-box; }
-  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
-  .app { display:grid; grid-template-rows:42px 44px 1fr; height:100vh; }
-  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
-  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
-  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:42px auto 1fr; height:100vh; height:100dvh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 12px; background:#0b1018; border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  nav::-webkit-scrollbar { display:none; }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:6px; font-size:14px; flex-shrink:0; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; flex-shrink:0; }
   nav a:hover { color:#fff; background:#182232; }
   nav a.active { color:#fff; background:#0284c7; font-weight:600; }
-  .bar { display:flex; align-items:center; gap:9px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  .bar { display:flex; align-items:center; gap:8px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
   select, button, input[type=range] { background:#182130; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; }
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  button.active { background:#0284c7; border-color:#0ea5e9; color:#fff; font-weight:600; }
   .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); }
   .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
   .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
   .stage { display:grid; grid-template-columns:1fr 0px; min-height:0; transition:grid-template-columns .18s; }
   .stage.editing { grid-template-columns:1fr 460px; }
-  .canvas-wrap { position:relative; min-height:0; background:#000; cursor:grab; }
+  .canvas-wrap { position:relative; min-height:0; background:#000; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; }
   .canvas-wrap:active { cursor:grabbing; }
-  canvas { width:100%; height:100%; display:block; image-rendering:pixelated; }
+  canvas { width:100%; height:100%; display:block; image-rendering:pixelated; touch-action:none; }
   .editor-pane { display:flex; flex-direction:column; border-left:1px solid var(--border); background:#0d1117; overflow:hidden; }
   .ed-bar { display:flex; gap:6px; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--border); }
   textarea { flex:1; border:none; outline:none; resize:none; padding:12px; background:#0d1117; color:#e6edf3; font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; tab-size:4; white-space:pre; overflow:auto; }
-  .hud { position:absolute; bottom:10px; left:12px; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:5px 10px; border-radius:6px; font:11px ui-monospace,monospace; color:#cbd5e1; pointer-events:none; }
+  .hud { position:absolute; bottom:10px; left:12px; right:12px; max-width:max-content; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:5px 10px; border-radius:6px; font:11px ui-monospace,monospace; color:#cbd5e1; pointer-events:none; }
+  @media (max-width:768px) {
+    .stage { grid-template-columns:1fr; grid-template-rows:1fr 0px; transition:none; }
+    .stage.editing { grid-template-columns:1fr; grid-template-rows:1fr 46%; }
+    .editor-pane { border-left:none; border-top:1px solid var(--border); }
+    .bar { gap:6px; padding:6px 10px; }
+  }
 </style>
 </head>
 <body>
@@ -46,6 +54,7 @@
     <select id="palSel"></select>
     <label style="font-size:11px;color:var(--muted)">Iter <input id="iter" type="range" min="32" max="256" step="4" value="96" style="width:70px;vertical-align:middle"></label>
     <label style="font-size:11px;color:var(--muted)">Cycle <input id="cyc" type="range" min="0" max="1.2" step="0.02" value="0.16" style="width:65px;vertical-align:middle"></label>
+    <button id="btnMorph">Morph Julia</button>
     <button id="btnReset">Reset View</button>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
@@ -128,10 +137,14 @@ $('palSel').onchange = () => {
 };
 $('iter').oninput = () => { progPass = 0; };
 
-let dragMode = 0, lx = 0, ly = 0;
+let dragMode = 0, lx = 0, ly = 0, morphToggle = false;
 const wrap = $('wrap');
+$('btnMorph').onclick = () => {
+  morphToggle = !morphToggle;
+  $('btnMorph').classList.toggle('active', morphToggle);
+};
 wrap.oncontextmenu = e => e.preventDefault();
-wrap.onmousedown = e => { dragMode = e.button === 2 ? 2 : 1; interacting = true; lx = e.clientX; ly = e.clientY; };
+wrap.onmousedown = e => { dragMode = (e.button === 2 || morphToggle) ? 2 : 1; interacting = true; lx = e.clientX; ly = e.clientY; };
 window.onmouseup = () => { dragMode = 0; interacting = false; };
 window.onmousemove = e => {
   if (!dragMode) return;
@@ -154,6 +167,56 @@ wrap.onwheel = e => {
   viewH = Math.min(8.0, Math.max(1e-13, viewH * (e.deltaY < 0 ? 0.80 : 1.25)));
   cx = wx - u * viewH * aspect; cy = wy - v * viewH; progPass = 0;
 };
+
+// Touch controls: 1-finger pan (or Julia morph when toggled), 2-finger pinch zoom
+let pinchDist = 0, pinchMx = 0, pinchMy = 0;
+wrap.addEventListener('touchstart', e => {
+  interacting = true;
+  if (e.touches.length === 1) {
+    dragMode = morphToggle ? 2 : 1;
+    lx = e.touches[0].clientX; ly = e.touches[0].clientY;
+    pinchDist = 0;
+  } else if (e.touches.length === 2) {
+    dragMode = 0;
+    const [a, b] = e.touches;
+    pinchDist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+    pinchMx = (a.clientX + b.clientX) * 0.5;
+    pinchMy = (a.clientY + b.clientY) * 0.5;
+  }
+}, { passive: true });
+wrap.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const r = wrap.getBoundingClientRect();
+  const aspect = r.width / Math.max(r.height, 1);
+  if (e.touches.length === 1 && dragMode) {
+    const t = e.touches[0];
+    if (dragMode === 1) {
+      cx -= ((t.clientX - lx) / r.width) * viewH * aspect;
+      cy += ((t.clientY - ly) / r.height) * viewH;
+    } else {
+      kr = -1.5 + ((t.clientX - r.left) / r.width) * 3.0;
+      ki =  1.5 - ((t.clientY - r.top) / r.height) * 3.0;
+    }
+    lx = t.clientX; ly = t.clientY; progPass = 0;
+  } else if (e.touches.length === 2 && pinchDist > 0) {
+    const [a, b] = e.touches;
+    const nd = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+    const mx = (a.clientX + b.clientX) * 0.5;
+    const my = (a.clientY + b.clientY) * 0.5;
+    const u = (pinchMx - r.left) / r.width - 0.5, v = 0.5 - (pinchMy - r.top) / r.height;
+    const wx = cx + u * viewH * aspect, wy = cy + v * viewH;
+    const scale = pinchDist / Math.max(nd, 1);
+    viewH = Math.min(8.0, Math.max(1e-13, viewH * scale));
+    const nu = (mx - r.left) / r.width - 0.5, nv = 0.5 - (my - r.top) / r.height;
+    cx = wx - nu * viewH * aspect; cy = wy - nv * viewH;
+    pinchDist = nd; pinchMx = mx; pinchMy = my; progPass = 0;
+  }
+}, { passive: false });
+wrap.addEventListener('touchend', e => {
+  if (e.touches.length === 0) { dragMode = 0; pinchDist = 0; interacting = false; }
+  else if (e.touches.length === 1) { dragMode = morphToggle ? 2 : 1; pinchDist = 0; lx = e.touches[0].clientX; ly = e.touches[0].clientY; }
+}, { passive: true });
+wrap.addEventListener('touchcancel', () => { dragMode = 0; pinchDist = 0; interacting = false; }, { passive: true });
 
 function frame(now) {
   requestAnimationFrame(frame);
