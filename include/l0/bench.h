@@ -24,12 +24,16 @@ namespace l0 {
 /// Prevent the compiler from optimizing away a computed value.
 template <typename T>
 [[gnu::always_inline]] inline void do_not_optimize(T& value) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+#if defined(__x86_64__) || defined(__i386__)
     if constexpr (std::is_floating_point_v<T>) {
         asm volatile("" : "+x"(value) : : "memory");
     } else {
         asm volatile("" : "+r"(value) : : "memory");
     }
+#else
+    asm volatile("" : "+r"(value) : : "memory");
+#endif
 #else
     volatile auto sink = value;
     (void)sink;

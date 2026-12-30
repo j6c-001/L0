@@ -36,11 +36,17 @@ inline constexpr std::string_view kIndexHtml = R"L0_STUDIO_HTML(<!DOCTYPE html>
   .search input { width:100%; background:var(--bg); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:6px 8px; font-size:12px; outline:none; }
   .search input:focus { border-color:var(--accent); }
   .tree { overflow:auto; flex:1; padding:6px 0; }
-  .sec-title { font-size:10px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); padding:8px 12px 4px; font-weight:700; }
-  .item { padding:5px 12px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; color:#c9d1d9; border-left:2px solid transparent; }
+  .sec-title { font-size:10px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); padding:10px 12px 4px; font-weight:700; }
+  details.grp { margin:2px 0; }
+  details.grp summary { list-style:none; cursor:pointer; padding:5px 10px; font-size:12px; font-weight:600; color:#cbd5e1; display:flex; align-items:center; gap:6px; user-select:none; }
+  details.grp summary::-webkit-details-marker { display:none; }
+  details.grp summary:hover { background:#18212f; color:#fff; }
+  details.grp summary .chev { font-size:9px; color:var(--muted); width:10px; transition:transform .12s; }
+  details.grp[open] summary .chev { transform:rotate(90deg); }
+  details.grp summary .cnt { margin-left:auto; font-size:10px; color:var(--muted); background:#1e293b; padding:1px 6px; border-radius:999px; font-weight:500; }
+  .item { padding:4px 12px 4px 26px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; color:#c9d1d9; border-left:2px solid transparent; }
   .item:hover { background:#1c2533; }
   .item.active { background:#172538; color:var(--accent); border-left-color:var(--accent); font-weight:600; }
-  .item .sub { color:var(--muted); font-size:11px; }
 
   .pane { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--border); }
   .pane:last-child { border-right:none; }
@@ -223,20 +229,72 @@ async function loadTree() {
   if (!currentPath && treeData.files.length) openFile(treeData.files[0]);
 }
 
+function groupLabel(path) {
+  const p = path.replace(/^examples\//, '');
+  if (p === '00_l0_language_tour.l0' || p.startsWith('l0_repl/')) return 'Start Here & Basics';
+  if (p.startsWith('audio_viz/')) return 'Audio Visualizer';
+  if (p.startsWith('fractal_viz/fractals/')) return 'Fractal Formulas';
+  if (p.startsWith('fractal_viz/palettes/')) return 'Fractal Palettes';
+  const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : 'Root';
+  return dir;
+}
+
 function renderTree() {
   const q = $('filter').value.trim().toLowerCase();
+  const prevOpen = new Set([...$('tree').querySelectorAll('details.grp[open]')].map(d => d.dataset.grp));
+  const hasPrev = $('tree').children.length > 0;
   let html = '';
+
   const files = treeData.files.filter(f => !q || f.toLowerCase().includes(q));
-  html += `<div class="sec-title">.l0 Files (${files.length})</div>`;
+  const fileGroups = new Map();
   for (const f of files) {
-    const act = f === currentPath ? ' active' : '';
-    html += `<div class="item${act}" data-path="${escHtml(f)}" title="${escHtml(f)}">${escHtml(f)}</div>`;
+    const g = groupLabel(f);
+    if (!fileGroups.has(g)) fileGroups.set(g, []);
+    fileGroups.get(g).push(f);
   }
+  const order = ['Start Here & Basics', 'Audio Visualizer', 'Fractal Formulas', 'Fractal Palettes'];
+  const sortedFileGroups = [...fileGroups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return a.localeCompare(b);
+  });
+
+  html += `<div class="sec-title">.l0 Examples (${files.length})</div>`;
+  for (const g of sortedFileGroups) {
+    const list = fileGroups.get(g);
+    const key = 'f:' + g;
+    const isOpen = !!q || list.includes(currentPath) || (hasPrev ? prevOpen.has(key) : g === 'Start Here & Basics');
+    html += `<details class="grp" data-grp="${escHtml(key)}"${isOpen ? ' open' : ''}>` +
+            `<summary><span class="chev">&#9654;</span><span>${escHtml(g)}</span><span class="cnt">${list.length}</span></summary>`;
+    for (const f of list) {
+      const act = f === currentPath ? ' active' : '';
+      const shortName = f.split('/').pop();
+      html += `<div class="item${act}" data-path="${escHtml(f)}" title="${escHtml(f)}">${escHtml(shortName)}</div>`;
+    }
+    html += `</details>`;
+  }
+
   const inl = treeData.inline.filter(k => !q || k.label.toLowerCase().includes(q) || k.file.toLowerCase().includes(q));
-  html += `<div class="sec-title">Repo consteval Kernels (${inl.length})</div>`;
+  const inlGroups = new Map();
   for (const k of inl) {
-    const act = k.id === currentPath ? ' active' : '';
-    html += `<div class="item${act}" data-path="${escHtml(k.id)}" title="${escHtml(k.file)}">${escHtml(k.label)}</div>`;
+    const parts = k.file.replace(/^examples\//, '').split('/');
+    const g = parts.length > 1 ? parts[parts.length - 2] : parts[0];
+    if (!inlGroups.has(g)) inlGroups.set(g, []);
+    inlGroups.get(g).push(k);
+  }
+  html += `<div class="sec-title">Repo consteval Kernels (${inl.length})</div>`;
+  for (const g of [...inlGroups.keys()].sort()) {
+    const list = inlGroups.get(g);
+    const key = 'i:' + g;
+    const isOpen = !!q || list.some(k => k.id === currentPath) || (hasPrev && prevOpen.has(key));
+    html += `<details class="grp" data-grp="${escHtml(key)}"${isOpen ? ' open' : ''}>` +
+            `<summary><span class="chev">&#9654;</span><span>${escHtml(g)}</span><span class="cnt">${list.length}</span></summary>`;
+    for (const k of list) {
+      const act = k.id === currentPath ? ' active' : '';
+      const shortName = k.label.split('  (')[0];
+      html += `<div class="item${act}" data-path="${escHtml(k.id)}" title="${escHtml(k.file)}">${escHtml(shortName)}</div>`;
+    }
+    html += `</details>`;
   }
   $('tree').innerHTML = html;
   $('tree').querySelectorAll('.item').forEach(el => { el.onclick = () => openFile(el.dataset.path); });

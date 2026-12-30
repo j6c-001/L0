@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L0 Fractal Explorer — Live WebAssembly Demo</title>
+<style>
+  :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  .app { display:grid; grid-template-rows:42px 44px 1fr; height:100vh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  nav a:hover { color:#fff; background:#182232; }
+  nav a.active { color:#fff; background:#0284c7; font-weight:600; }
+  .bar { display:flex; align-items:center; gap:9px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  select, button, input[type=range] { background:#182130; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); }
+  .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
+  .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
+  .stage { display:grid; grid-template-columns:1fr 0px; min-height:0; transition:grid-template-columns .18s; }
+  .stage.editing { grid-template-columns:1fr 460px; }
+  .canvas-wrap { position:relative; min-height:0; background:#000; cursor:grab; }
+  .canvas-wrap:active { cursor:grabbing; }
+  canvas { width:100%; height:100%; display:block; image-rendering:pixelated; }
+  .editor-pane { display:flex; flex-direction:column; border-left:1px solid var(--border); background:#0d1117; overflow:hidden; }
+  .ed-bar { display:flex; gap:6px; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--border); }
+  textarea { flex:1; border:none; outline:none; resize:none; padding:12px; background:#0d1117; color:#e6edf3; font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; tab-size:4; white-space:pre; overflow:auto; }
+  .hud { position:absolute; bottom:10px; left:12px; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:5px 10px; border-radius:6px; font:11px ui-monospace,monospace; color:#cbd5e1; pointer-events:none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav>
+    <span class="brand">L0 WASM</span>
+    <a href="../">L0 Studio</a>
+    <a href="../audio_viz/">Audio Viz</a>
+    <a href="../fractal_viz/" class="active">Fractal Viz</a>
+    <a href="../trench_runner/">Trench Runner</a>
+    <a href="../horde_survivor/">Horde Survivor</a>
+  </nav>
+  <div class="bar">
+    <select id="fracSel"></select>
+    <select id="palSel"></select>
+    <label style="font-size:11px;color:var(--muted)">Iter <input id="iter" type="range" min="32" max="256" step="4" value="96" style="width:70px;vertical-align:middle"></label>
+    <label style="font-size:11px;color:var(--muted)">Cycle <input id="cyc" type="range" min="0" max="1.2" step="0.02" value="0.16" style="width:65px;vertical-align:middle"></label>
+    <button id="btnReset">Reset View</button>
+    <span id="status" class="badge">Loading WASM...</span>
+    <span style="flex:1"></span>
+    <button id="btnEdit">Live Edit .l0</button>
+  </div>
+  <div id="stage" class="stage">
+    <div id="wrap" class="canvas-wrap">
+      <canvas id="cv"></canvas>
+      <div id="hud" class="hud">Left-Drag: Pan · Scroll: Deep f64 Zoom · Right-Drag: Morph Julia (kr, ki)</div>
+    </div>
+    <div class="editor-pane">
+      <div class="ed-bar">
+        <button id="edPalBtn">Edit Palette .l0</button>
+        <button id="edFracBtn">Edit Custom Fractal .l0</button>
+      </div>
+      <textarea id="ed" spellcheck="false"></textarea>
+    </div>
+  </div>
+</div>
+
+<script src="fractal_viz.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const builtins = ['L0 Mandelbrot','L0 Julia','L0 Burning Ship','L0 Tricorn','L0 Multibrot z3','L0 Celtic'];
+let mod = null, customFracs = [], palettes = [];
+let cx = -0.55, cy = 0.0, viewH = 2.6, kr = -0.745, ki = 0.186;
+let progPass = 0, interacting = false, editTarget = 'pal';
+let tSec = 0, lastT = performance.now(), renderW = 640, renderH = 360;
+
+function resetView() {
+  const idx = $('fracSel').selectedIndex;
+  if (idx === 1) { cx = 0; cy = 0; viewH = 2.8; }
+  else if (idx === 2) { cx = -0.45; cy = -0.5; viewH = 3.0; }
+  else { cx = -0.55; cy = 0; viewH = 2.6; }
+  progPass = 0;
+}
+
+function compileActive() {
+  if (!mod) return;
+  const fn = editTarget === 'pal' ? 'frac_compile_palette' : 'frac_compile_custom';
+  const st = mod.ccall(fn, 'string', ['string'], [$('ed').value]);
+  $('status').textContent = st === 'OK' ? 'OK' : st;
+  $('status').className = 'badge ' + (st === 'OK' ? 'ok' : 'err');
+  if (editTarget === 'frac') progPass = 0;
+}
+
+$('btnEdit').onclick = () => $('stage').classList.toggle('editing');
+$('btnReset').onclick = resetView;
+$('edPalBtn').onclick = () => {
+  editTarget = 'pal';
+  const p = palettes[$('palSel').selectedIndex];
+  if (p) $('ed').value = p.source;
+};
+$('edFracBtn').onclick = () => {
+  editTarget = 'frac';
+  let ci = $('fracSel').selectedIndex - builtins.length;
+  if (ci < 0) { ci = 0; $('fracSel').selectedIndex = builtins.length; }
+  if (customFracs[ci]) { $('ed').value = customFracs[ci].source; compileActive(); }
+};
+let cTimer = null;
+$('ed').addEventListener('input', () => { clearTimeout(cTimer); cTimer = setTimeout(compileActive, 140); });
+
+$('fracSel').onchange = () => {
+  const idx = $('fracSel').selectedIndex;
+  if (idx >= builtins.length) {
+    const cf = customFracs[idx - builtins.length];
+    if (cf) {
+      mod.ccall('frac_compile_custom', 'string', ['string'], [cf.source]);
+      if (editTarget === 'frac') $('ed').value = cf.source;
+    }
+  }
+  resetView();
+};
+$('palSel').onchange = () => {
+  const p = palettes[$('palSel').selectedIndex];
+  if (p) {
+    mod.ccall('frac_compile_palette', 'string', ['string'], [p.source]);
+    if (editTarget === 'pal') $('ed').value = p.source;
+  }
+};
+$('iter').oninput = () => { progPass = 0; };
+
+let dragMode = 0, lx = 0, ly = 0;
+const wrap = $('wrap');
+wrap.oncontextmenu = e => e.preventDefault();
+wrap.onmousedown = e => { dragMode = e.button === 2 ? 2 : 1; interacting = true; lx = e.clientX; ly = e.clientY; };
+window.onmouseup = () => { dragMode = 0; interacting = false; };
+window.onmousemove = e => {
+  if (!dragMode) return;
+  const r = wrap.getBoundingClientRect();
+  if (dragMode === 1) {
+    const aspect = r.width / Math.max(r.height, 1);
+    cx -= ((e.clientX - lx) / r.width) * viewH * aspect;
+    cy += ((e.clientY - ly) / r.height) * viewH;
+  } else {
+    kr = -1.5 + ((e.clientX - r.left) / r.width) * 3.0;
+    ki =  1.5 - ((e.clientY - r.top) / r.height) * 3.0;
+  }
+  lx = e.clientX; ly = e.clientY; progPass = 0;
+};
+wrap.onwheel = e => {
+  e.preventDefault();
+  const r = wrap.getBoundingClientRect(), aspect = r.width / Math.max(r.height, 1);
+  const u = (e.clientX - r.left) / r.width - 0.5, v = 0.5 - (e.clientY - r.top) / r.height;
+  const wx = cx + u * viewH * aspect, wy = cy + v * viewH;
+  viewH = Math.min(8.0, Math.max(1e-13, viewH * (e.deltaY < 0 ? 0.80 : 1.25)));
+  cx = wx - u * viewH * aspect; cy = wy - v * viewH; progPass = 0;
+};
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastT) * 0.001, 0.05);
+  lastT = now; tSec += dt;
+  if (!mod) return;
+
+  const cv = $('cv'), r = wrap.getBoundingClientRect();
+  const tw = Math.min(960, Math.max(240, Math.floor(r.width * 0.75)));
+  const th = Math.min(540, Math.max(160, Math.floor(r.height * 0.75)));
+  if (tw !== renderW || th !== renderH) {
+    renderW = tw; renderH = th; cv.width = tw; cv.height = th;
+    mod.ccall('frac_resize', null, ['number','number'], [tw, th]);
+    progPass = 0;
+  }
+
+  if (progPass < 3) {
+    const scales = [4, 2, 1];
+    const idx = $('fracSel').selectedIndex;
+    const isCust = idx >= builtins.length ? 1 : 0;
+    const initZ = (idx === 1 || (isCust && customFracs[idx - builtins.length].path.includes('julia'))) ? 1 : 0;
+    const t0 = performance.now();
+    mod.ccall('frac_compute', null, ['number','number','number','number','number','number','number','number','number','number'],
+      [idx, isCust, initZ, scales[progPass], parseInt($('iter').value, 10), cx, cy, viewH, kr, ki]);
+    const ms = (performance.now() - t0).toFixed(1);
+    $('hud').textContent = `Zoom ${(2.6 / viewH).toExponential(2)}x · ${renderW}x${renderH} (1/${scales[progPass]}x) · ${ms}ms · Left-Drag: Pan · Scroll: Zoom · Right-Drag: Julia`;
+    if (!interacting) progPass++;
+  }
+
+  const ptr = mod.ccall('frac_colorize', 'number', ['number','number'], [tSec, parseFloat($('cyc').value)]);
+  const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, renderW * renderH * 4), renderW, renderH);
+  cv.getContext('2d').putImageData(img, 0, 0);
+}
+
+(async () => {
+  const [m, ex] = await Promise.all([createFractalViz(), fetch('../examples.json').then(r => r.json())]);
+  mod = m;
+  customFracs = ex.files.filter(f => f.path.startsWith('fractal_viz/fractals/'));
+  palettes = ex.files.filter(f => f.path.startsWith('fractal_viz/palettes/'));
+  $('fracSel').innerHTML = builtins.map(b => `<option>${b}</option>`).join('') +
+    customFracs.map(f => `<option>Live .l0: ${f.path.split('/').pop()}</option>`).join('');
+  $('palSel').innerHTML = palettes.map(p => `<option>${p.path.split('/').pop()}</option>`).join('');
+  if (palettes.length) {
+    $('ed').value = palettes[0].source;
+    mod.ccall('frac_compile_palette', 'string', ['string'], [palettes[0].source]);
+  }
+  if (customFracs.length) mod.ccall('frac_compile_custom', 'string', ['string'], [customFracs[0].source]);
+  mod.ccall('frac_resize', null, ['number','number'], [renderW, renderH]);
+  $('cv').width = renderW; $('cv').height = renderH;
+  $('status').textContent = 'OK'; $('status').className = 'badge ok';
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L0 Horde Survivor — Swarm Simulation Game (WASM)</title>
+<style>
+  :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  .app { display:grid; grid-template-rows:42px 42px 1fr; height:100vh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  nav a:hover { color:#fff; background:#182232; }
+  nav a.active { color:#fff; background:#0284c7; font-weight:600; }
+  .bar { display:flex; align-items:center; gap:12px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--border); font:12px ui-monospace,monospace; }
+  button { background:#0284c7; color:#fff; border:none; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; }
+  .stage { position:relative; background:#05070c; }
+  canvas { width:100%; height:100%; display:block; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav>
+    <span class="brand">L0 WASM</span>
+    <a href="../">L0 Studio</a>
+    <a href="../audio_viz/">Audio Viz</a>
+    <a href="../fractal_viz/">Fractal Viz</a>
+    <a href="../trench_runner/">Trench Runner</a>
+    <a href="../horde_survivor/" class="active">Horde Survivor</a>
+  </nav>
+  <div class="bar">
+    <span id="stats">Loading WASM...</span>
+    <span style="flex:1"></span>
+    <label style="color:var(--muted)">Enemies <input id="cnt" type="range" min="1000" max="12000" step="1000" value="4000" style="width:90px;vertical-align:middle"></label>
+    <button id="btnReset">Restart (R)</button>
+  </div>
+  <div class="stage"><canvas id="cv" width="1200" height="720"></canvas></div>
+</div>
+
+<script src="horde_survivor.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const keys = {};
+let mod = null, lastT = performance.now(), fps = 60;
+
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyR' && mod) mod.ccall('horde_reset', null, ['number'], [parseInt($('cnt').value, 10)]);
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+$('btnReset').onclick = () => { if (mod) mod.ccall('horde_reset', null, ['number'], [parseInt($('cnt').value, 10)]); };
+$('cnt').onchange = () => { if (mod) mod.ccall('horde_reset', null, ['number'], [parseInt($('cnt').value, 10)]); };
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastT) * 0.001, 0.05);
+  lastT = now; fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
+  if (!mod) return;
+
+  const L = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
+  const R = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
+  const U = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
+  const D = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
+  mod.ccall('horde_step', null, ['number','number','number','number','number'], [dt, L, R, U, D]);
+
+  const n  = mod.ccall('horde_n_enemies', 'number', [], []);
+  const ex = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_ex', 'number', [], []), n);
+  const ey = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_ey', 'number', [], []), n);
+  const bx = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_bx', 'number', [], []), 128);
+  const by = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_by', 'number', [], []), 128);
+  const bl = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_blife', 'number', [], []), 128);
+  const px = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_px', 'number', [], []), 1024);
+  const py = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_py', 'number', [], []), 1024);
+  const pl = new Float32Array(mod.HEAPF32.buffer, mod.ccall('horde_plife', 'number', [], []), 1024);
+  const hx = mod.ccall('horde_hx', 'number', [], []);
+  const hy = mod.ccall('horde_hy', 'number', [], []);
+  const hp = mod.ccall('horde_hp', 'number', [], []);
+  const kills = mod.ccall('horde_kills', 'number', [], []);
+
+  const ctx = $('cv').getContext('2d');
+  ctx.fillStyle = '#060812';
+  ctx.fillRect(0, 0, 1200, 720);
+
+  // Enemies
+  ctx.fillStyle = '#f43f5e';
+  for (let i = 0; i < n; i++) ctx.fillRect(ex[i] - 1.5, ey[i] - 1.5, 3, 3);
+
+  // Explosion particles
+  ctx.fillStyle = '#fbbf24';
+  for (let i = 0; i < 1024; i++) {
+    if (pl[i] > 0) ctx.fillRect(px[i] - 2, py[i] - 2, 4, 4);
+  }
+
+  // Homing missiles
+  ctx.fillStyle = '#38bdf8';
+  for (let i = 0; i < 128; i++) {
+    if (bl[i] > 0) ctx.fillRect(bx[i] - 3, by[i] - 3, 6, 6);
+  }
+
+  // Player
+  ctx.fillStyle = hp > 0 ? '#34d399' : '#64748b';
+  ctx.beginPath(); ctx.arc(hx, hy, 8, 0, Math.PI * 2); ctx.fill();
+
+  $('stats').textContent = `ENEMIES: ${n}  |  KILLS: ${kills}  |  HP: ${hp.toFixed(0)}%  |  ${fps.toFixed(0)} FPS  |  WASD/Arrows: Dodge (Auto-Homing Missiles)`;
+}
+
+createHordeSurvivor().then(m => {
+  mod = m;
+  mod.ccall('horde_reset', null, ['number'], [4000]);
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>

@@ -161,6 +161,11 @@ template <CompiledIR IR, std::size_t NRegs, typename VecT, std::size_t... PCs>
 using detail::SimdF32;
 using detail::SimdF64;
 
+#else
+
+struct SimdF32 {};
+struct SimdF64 {};
+
 #endif
 
 } // namespace l0

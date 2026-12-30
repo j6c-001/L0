@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L0 Trench Runner — 3D CPU SDF Raymarcher (WASM)</title>
+<style>
+  :root { --bg:#080b12; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  .app { display:grid; grid-template-rows:42px 1fr; height:100vh; }
+  nav { display:flex; align-items:center; gap:6px; padding:0 14px; background:#0b1018; border-bottom:1px solid var(--border); }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:10px; font-size:14px; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 10px; border-radius:6px; font-size:12px; }
+  nav a:hover { color:#fff; background:#182232; }
+  nav a.active { color:#fff; background:#0284c7; font-weight:600; }
+  .stage { position:relative; background:#000; display:flex; align-items:center; justify-content:center; }
+  canvas { width:100%; height:100%; object-fit:contain; image-rendering:auto; }
+  .hud { position:absolute; top:14px; left:16px; background:rgba(8,11,18,.78); border:1px solid var(--border); padding:8px 12px; border-radius:8px; font:12px ui-monospace,monospace; }
+  .over { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; background:rgba(10,4,14,.65); }
+  .over.show { display:flex; }
+  .over h1 { margin:0; font-size:32px; color:#f472b6; letter-spacing:.08em; }
+  button { background:#0284c7; color:#fff; border:none; border-radius:8px; padding:8px 18px; font-size:14px; font-weight:600; cursor:pointer; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav>
+    <span class="brand">L0 WASM</span>
+    <a href="../">L0 Studio</a>
+    <a href="../audio_viz/">Audio Viz</a>
+    <a href="../fractal_viz/">Fractal Viz</a>
+    <a href="../trench_runner/" class="active">Trench Runner</a>
+    <a href="../horde_survivor/">Horde Survivor</a>
+  </nav>
+  <div class="stage">
+    <canvas id="cv" width="320" height="180"></canvas>
+    <div id="hud" class="hud">Loading WASM...</div>
+    <div id="over" class="over">
+      <h1>HULL BREACH</h1>
+      <div id="finalScore" style="font:15px ui-monospace,monospace;color:#cbd5e1"></div>
+      <button id="btnRestart">Fly Again (R)</button>
+    </div>
+  </div>
+</div>
+
+<script src="trench_runner.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const keys = {};
+let mod = null, lastT = performance.now(), fps = 60;
+
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyR' && mod) { mod.ccall('trench_reset', null, [], []); $('over').classList.remove('show'); }
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+$('btnRestart').onclick = () => { if (mod) { mod.ccall('trench_reset', null, [], []); $('over').classList.remove('show'); } };
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastT) * 0.001, 0.05);
+  lastT = now;
+  fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
+  if (!mod) return;
+
+  const L = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
+  const R = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
+  const U = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
+  const D = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
+  const F = keys.Space ? 1 : 0;
+
+  const ptr = mod.ccall('trench_step', 'number', ['number','number','number','number','number','number'], [dt, L, R, U, D, F]);
+  const w = 320, h = 180;
+  const img = new ImageData(new Uint8ClampedArray(mod.HEAPU8.buffer, ptr, w * h * 4), w, h);
+  $('cv').getContext('2d').putImageData(img, 0, 0);
+
+  const dist = mod.ccall('trench_dist', 'number', [], []);
+  const spd  = mod.ccall('trench_speed', 'number', [], []);
+  const dead = mod.ccall('trench_dead', 'number', [], []);
+  $('hud').textContent = `DIST: ${dist.toFixed(0)}m  |  SPEED: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS (L0 18-step SDF)  |  WASD/Arrows: Fly · Space: Plasma · R: Reset`;
+  if (dead) {
+    $('finalScore').textContent = `Distance: ${dist.toFixed(0)} m`;
+    $('over').classList.add('show');
+  }
+}
+
+createTrenchRunner().then(m => {
+  mod = m;
+  mod.ccall('trench_reset', null, [], []);
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
