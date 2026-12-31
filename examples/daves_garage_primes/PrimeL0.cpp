@@ -64,8 +64,24 @@ constexpr auto kOddBit = l0::compile<R"(
 )">();
 static_assert(l0::audit(kOddBit).branches == 0 && l0::audit(kOddBit).idivs == 0);
 
-// 3. Branchless mod-30 wheel decomposition (128-bit Granlund-Montgomery magic div/mod 30)
-//    Returns (byte_index = n / 30, bit_mask = 1 << spoke(n % 30))
+// 3. Branchless mod-30 wheel bounds: (q_lim = isqrt(limit), max_blk = q_lim / 30)
+constexpr auto kWheelBounds = l0::compile<R"(
+    fn wheel_bounds(limit: u64) -> (u64, u64) {
+        let mut rem: u64 = limit;
+        let mut q: u64 = 0;
+        unroll for i in 0..32 {
+            let bit = 1 << (62 - i * 2);
+            let trial = q + bit;
+            let ge = rem >= trial;
+            rem = if ge { rem - trial } else { rem };
+            q = (q >> 1) + if ge { bit } else { 0 };
+        }
+        return (q, q / 30);
+    }
+)">();
+static_assert(l0::audit(kWheelBounds).branches == 0 && l0::audit(kWheelBounds).idivs == 0);
+
+// 4. Branchless mod-30 decomposition (used at consteval to emit .rodata 8x8 wheel tables!)
 constexpr auto kMod30Pos = l0::compile<R"(
     fn mod30_pos(n: u64) -> (u64, u64) {
         let q = n / 30;
@@ -82,6 +98,47 @@ constexpr auto kMod30Pos = l0::compile<R"(
     }
 )">();
 static_assert(l0::audit(kMod30Pos).branches == 0 && l0::audit(kMod30Pos).idivs == 0);
+
+// 5. Branchless mod-30 tail mask for countPrimes(): returns (full_bytes, valid_8bit_mask)
+constexpr auto kWheelTailMask = l0::compile<R"(
+    fn wheel_tail_mask(limit: u64) -> (u64, u64) {
+        let full = limit / 30;
+        let rem  = limit % 30;
+        let m0 = if 1  <= rem { 1   } else { 0 };
+        let m1 = if 7  <= rem { 2   } else { 0 };
+        let m2 = if 11 <= rem { 4   } else { 0 };
+        let m3 = if 13 <= rem { 8   } else { 0 };
+        let m4 = if 17 <= rem { 16  } else { 0 };
+        let m5 = if 19 <= rem { 32  } else { 0 };
+        let m6 = if 23 <= rem { 64  } else { 0 };
+        let m7 = if 29 <= rem { 128 } else { 0 };
+        return (full, m0 | m1 | m2 | m3 | m4 | m5 | m6 | m7);
+    }
+)">();
+static_assert(l0::audit(kWheelTailMask).branches == 0 && l0::audit(kWheelTailMask).idivs == 0);
+
+// Consteval-generated .rodata 8x8 mod-30 wheel tables (built directly by L0 kMod30Pos):
+// For p = 30*blk + r_a and f = 30*f_blk + r_b:
+//   p * f = 30 * (p * f_blk + blk * r_b + carry[a][b]) + res(mask[a][b])
+struct WheelTables {
+    std::array<uint32_t, 8> res{1, 7, 11, 13, 17, 19, 23, 29};
+    std::array<std::array<uint8_t, 8>, 8> carry{};
+    std::array<std::array<uint8_t, 8>, 8> mask{};
+};
+
+consteval WheelTables build_wheel_tables() noexcept {
+    WheelTables t{};
+    for (unsigned a = 0; a < 8; ++a) {
+        for (unsigned b = 0; b < 8; ++b) {
+            auto [rq, rm] = kMod30Pos(static_cast<uint64_t>(t.res[a]) * t.res[b]);
+            t.carry[a][b] = static_cast<uint8_t>(std::bit_cast<uint64_t>(rq));
+            t.mask[a][b]  = static_cast<uint8_t>(std::bit_cast<uint64_t>(rm));
+        }
+    }
+    return t;
+}
+
+constexpr WheelTables kWheel = build_wheel_tables();
 
 // =============================================================================
 // Dave's Garage Official Validation Table
@@ -164,8 +221,6 @@ public:
 //    Uses L0 magic-div mod-30 decomposition + 8-spoke unrolled inner marking.
 // =============================================================================
 class PrimeSieveWheel {
-    static constexpr std::array<uint32_t, 8> kRes = {1, 7, 11, 13, 17, 19, 23, 29};
-
     uint64_t limit_;
     uint64_t nbytes_;
     std::unique_ptr<uint8_t[]> bits_;
@@ -181,8 +236,10 @@ public:
         uint8_t* __restrict b = bits_.get();
         b[0] |= 1U; // 30*0 + 1 = 1 is not prime
 
-        const uint64_t q_lim = kIsqrt(limit_);
-        const uint64_t max_blk = q_lim / 30ULL;
+        auto [rq_lim, rmax_blk] = kWheelBounds(limit_);
+        const uint64_t q_lim = std::bit_cast<uint64_t>(rq_lim);
+        const uint64_t max_blk = std::bit_cast<uint64_t>(rmax_blk);
+        const uint64_t nbytes = nbytes_;
 
         for (uint64_t blk = 0; blk <= max_blk; ++blk) {
             const uint8_t byte = b[blk];
@@ -190,31 +247,28 @@ public:
 
             for (unsigned spoke = 0; spoke < 8; ++spoke) {
                 if ((byte & (1U << spoke)) != 0) continue;
-                const uint64_t p = blk * 30ULL + kRes[spoke];
+                const uint64_t p = blk * 30ULL + kWheel.res[spoke];
                 if (p > q_lim) break;
 
-                // Compute the 8 spoke starting byte indices and constant bitmasks
-                // via L0 branchless magic-div mod-30 kernel (0 hardware divides!)
-                // For spoke s, starting from p * (30*blk + kRes[s]) >= p*p (wrapping blk+1 if s < spoke):
-                uint64_t j[8];
-                uint8_t  m[8];
-                uint64_t j_max = 0;
-                for (unsigned s = 0; s < 8; ++s) {
-                    const uint64_t f_blk = (s < spoke) ? (blk + 1ULL) : blk;
-                    const uint64_t mult = p * (f_blk * 30ULL + kRes[s]);
-                    auto [rq, rm] = kMod30Pos(mult);
-                    j[s] = std::bit_cast<uint64_t>(rq);
-                    m[s] = static_cast<uint8_t>(std::bit_cast<uint64_t>(rm));
-                    if (j[s] > j_max) j_max = j[s];
-                }
+                // Zero-division spoke setup using L0 consteval-generated .rodata tables:
+                // j[s] = p * (blk + (s < spoke)) + blk * kWheel.res[s] + kWheel.carry[spoke][s]
+                const uint64_t p_blk  = p * blk;
+                const uint64_t p_blk1 = p_blk + p;
+                const auto& carry = kWheel.carry[spoke];
+                const auto& masks = kWheel.mask[spoke];
 
-                // Unrolled 8-spoke inner marking loop: 8 L1d stores per iteration,
-                // constant bitmasks, stride = p bytes (since +30*p preserves residue mod 30).
-                const uint64_t nbytes = nbytes_;
-                uint64_t j0 = j[0], j1 = j[1], j2 = j[2], j3 = j[3];
-                uint64_t j4 = j[4], j5 = j[5], j6 = j[6], j7 = j[7];
-                const uint8_t m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
-                const uint8_t m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+                uint64_t j0 = (0 < spoke ? p_blk1 : p_blk) + blk * 1ULL  + carry[0];
+                uint64_t j1 = (1 < spoke ? p_blk1 : p_blk) + blk * 7ULL  + carry[1];
+                uint64_t j2 = (2 < spoke ? p_blk1 : p_blk) + blk * 11ULL + carry[2];
+                uint64_t j3 = (3 < spoke ? p_blk1 : p_blk) + blk * 13ULL + carry[3];
+                uint64_t j4 = (4 < spoke ? p_blk1 : p_blk) + blk * 17ULL + carry[4];
+                uint64_t j5 = (5 < spoke ? p_blk1 : p_blk) + blk * 19ULL + carry[5];
+                uint64_t j6 = (6 < spoke ? p_blk1 : p_blk) + blk * 23ULL + carry[6];
+                uint64_t j7 = (7 < spoke ? p_blk1 : p_blk) + blk * 29ULL + carry[7];
+                const uint8_t m0 = masks[0], m1 = masks[1], m2 = masks[2], m3 = masks[3];
+                const uint8_t m4 = masks[4], m5 = masks[5], m6 = masks[6], m7 = masks[7];
+
+                uint64_t j_max = std::max({j0, j1, j2, j3, j4, j5, j6, j7});
 
                 while (j_max < nbytes) {
                     b[j0] |= m0; j0 += p;
@@ -247,7 +301,10 @@ public:
 
         uint64_t cnt = 3; // primes 2, 3, 5
         const uint8_t* b = bits_.get();
-        const uint64_t full_bytes = limit_ / 30ULL; // blocks strictly below final partial block
+        auto [rfull, rmask] = kWheelTailMask(limit_);
+        const uint64_t full_bytes = std::bit_cast<uint64_t>(rfull);
+        const uint8_t tail_mask = static_cast<uint8_t>(std::bit_cast<uint64_t>(rmask));
+
         const uint64_t full_words = full_bytes >> 3;
         for (uint64_t w = 0; w < full_words; ++w) {
             uint64_t v = 0;
@@ -257,12 +314,7 @@ public:
         for (uint64_t i = full_words << 3; i < full_bytes; ++i) {
             cnt += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>(~b[i])));
         }
-        // Final partial block [30*full_bytes .. limit_]
-        const uint64_t rem = limit_ - full_bytes * 30ULL;
-        const uint8_t last = b[full_bytes];
-        for (unsigned s = 0; s < 8; ++s) {
-            if (kRes[s] <= rem && (last & (1U << s)) == 0) ++cnt;
-        }
+        cnt += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>((~b[full_bytes]) & tail_mask)));
         return cnt;
     }
 
