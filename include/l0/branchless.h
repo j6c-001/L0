@@ -6,10 +6,16 @@
 namespace l0 {
 
 /// Branchless select: returns `a` if `cond != 0`, else `b`.
-/// Compiles to a single `cmp` + `cmov` on x86-64 / `csel` on ARM64 at -O2/-O3.
+/// Uses bitwise masking at runtime (auto-vectorizable by GCC/Clang and immune to
+/// if-conversion re-branching), with clean `?:` during `consteval`.
 template <typename T>
 requires std::is_integral_v<T>
 [[gnu::always_inline]] [[nodiscard]] constexpr T select(bool cond, T a, T b) noexcept {
+    if !consteval {
+        using U = std::make_unsigned_t<T>;
+        const U mask = static_cast<U>(0) - static_cast<U>(cond);
+        return static_cast<T>(static_cast<U>(b) ^ ((static_cast<U>(a) ^ static_cast<U>(b)) & mask));
+    }
     return cond ? a : b;
 }
 
