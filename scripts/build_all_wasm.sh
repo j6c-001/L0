@@ -66,7 +66,7 @@ em++ "${COMMON_FLAGS[@]}" \
     -o "${DOCS}/itch_pipeline/itch_pipeline.js"
 cp "${REPO_ROOT}/examples/itch_pipeline/wasm/index.html" "${DOCS}/itch_pipeline/index.html"
 
-echo "=== [7/7] Game of Life (64-bit SWAR) ==="
+echo "=== [7/8] Game of Life (64-bit SWAR) ==="
 mkdir -p "${DOCS}/game_of_life"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/game_of_life/wasm/wasm_bridge.cpp" \
@@ -75,6 +75,16 @@ em++ "${COMMON_FLAGS[@]}" \
     -s EXPORTED_RUNTIME_METHODS='["ccall","HEAPU8"]' \
     -o "${DOCS}/game_of_life/game_of_life.js"
 cp "${REPO_ROOT}/examples/game_of_life/wasm/index.html" "${DOCS}/game_of_life/index.html"
+
+echo "=== [8/8] Formal Throughput Benchmarks ==="
+mkdir -p "${DOCS}/benchmarks"
+em++ "${COMMON_FLAGS[@]}" \
+    "${REPO_ROOT}/examples/benchmarks/wasm/wasm_bridge.cpp" \
+    -s EXPORT_NAME="createL0Benchmarks" \
+    -s EXPORTED_FUNCTIONS='["_bench_count","_bench_registry_json","_bench_run_json"]' \
+    -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
+    -o "${DOCS}/benchmarks/l0_benchmarks.js"
+cp "${REPO_ROOT}/examples/benchmarks/wasm/index.html" "${DOCS}/benchmarks/index.html"
 
 echo "=== Summary ==="
 du -sh "${DOCS}" "${DOCS}"/*

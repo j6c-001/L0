@@ -3,6 +3,7 @@
 # defined; when opened or built standalone, each example pulls in the parent repo.
 
 add_subdirectory(hello_l0)
+add_subdirectory(benchmarks)
 add_subdirectory(game_of_life)
 add_subdirectory(itch_pipeline)
 add_subdirectory(l0_repl)

@@ -1,0 +1,1502 @@
+#pragma once
+// =============================================================================
+// L0 Formal Throughput Benchmark Suite (Shared Native AVX2 + WebAssembly SIMD128)
+// =============================================================================
+// Covers 14 workloads across 4 categories:
+//   - Pure Math (7): isqrt_u64, powmod_const, mat4_vec4, collatz_sweep,
+//                    binary_gcd, sieve_3tier, pascal_rodata
+//   - Finance & Quant (3): fee_risk_u64, black_scholes, lut2d_bicubic
+//   - SIMD & DSP (2): sdf_raymarch, audio_waveshaper
+//   - Systems (2): wire_risk_map, spsc_ring_burst (native multi-core only)
+// =============================================================================
+
+#include <l0/l0.h>
+#include <l0/batch.h>
+#include <l0/bench.h>
+#include <l0/map.h>
+#include <l0/ring.h>
+#include <l0/thread.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <iomanip>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace l0bench {
+
+struct BenchMeta {
+    std::string_view id;
+    std::string_view name;
+    std::string_view category;   // "math", "finance", "simd", "systems"
+    std::string_view cat_label;  // "Pure Math", "Finance & Quant", "SIMD & DSP", "Systems"
+    std::string_view unit;       // e.g. "M ops/s"
+    std::string_view baseline_label;
+    std::string_view l0_label;
+    std::string_view description;
+    std::string_view l0_source;
+    std::string_view cpp_source;
+    l0::AuditReport audit{};
+    bool wasm_supported = true;
+};
+
+struct BenchOutcome {
+    std::string id;
+    bool ran = false;
+    bool verified = false;
+    double baseline_mops = 0.0;
+    double l0_mops = 0.0;
+    double baseline_ns = 0.0;
+    double l0_ns = 0.0;
+    double baseline_cyc = 0.0;
+    double l0_cyc = 0.0;
+    double speedup = 1.0;
+    uint64_t total_ops = 0;
+    std::string accuracy_note;
+    // Optional Linux PMU metrics (native only, --pmu)
+    bool has_pmu = false;
+    double baseline_ipc = 0.0;
+    double l0_ipc = 0.0;
+    uint64_t baseline_branch_misses = 0;
+    uint64_t l0_branch_misses = 0;
+};
+
+// =============================================================================
+// Interleaved Timing Helper (AB / BA to cancel turbo & thermal drift)
+// =============================================================================
+template <typename FnBase, typename FnL0>
+inline void measure_interleaved(
+    int rounds, uint64_t ops_per_round, bool enable_pmu,
+    FnBase&& fn_base, FnL0&& fn_l0, BenchOutcome& out) noexcept {
+    // Warm up
+    fn_base();
+    fn_l0();
+
+    double base_ns = 0.0, l0_ns = 0.0;
+    uint64_t base_cyc = 0, l0_cyc = 0;
+
+    for (int r = 0; r < rounds; ++r) {
+        auto run_b = [&] {
+            const auto t0 = std::chrono::steady_clock::now();
+            const uint64_t c0 = l0::rdtsc_start();
+            fn_base();
+            const uint64_t c1 = l0::rdtsc_end();
+            const auto t1 = std::chrono::steady_clock::now();
+            base_ns += std::chrono::duration<double, std::nano>(t1 - t0).count();
+            base_cyc += (c1 - c0);
+        };
+        auto run_l = [&] {
+            const auto t0 = std::chrono::steady_clock::now();
+            const uint64_t c0 = l0::rdtsc_start();
+            fn_l0();
+            const uint64_t c1 = l0::rdtsc_end();
+            const auto t1 = std::chrono::steady_clock::now();
+            l0_ns += std::chrono::duration<double, std::nano>(t1 - t0).count();
+            l0_cyc += (c1 - c0);
+        };
+        if ((r & 1) == 0) { run_b(); run_l(); }
+        else              { run_l(); run_b(); }
+    }
+
+    const double total_ops = static_cast<double>(rounds) * static_cast<double>(ops_per_round);
+    out.total_ops = static_cast<uint64_t>(total_ops);
+    out.baseline_ns = base_ns / total_ops;
+    out.l0_ns = l0_ns / total_ops;
+    out.baseline_mops = (out.baseline_ns > 0.0) ? (1000.0 / out.baseline_ns) : 0.0;
+    out.l0_mops = (out.l0_ns > 0.0) ? (1000.0 / out.l0_ns) : 0.0;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__)
+    out.baseline_cyc = static_cast<double>(base_cyc) / total_ops;
+    out.l0_cyc = static_cast<double>(l0_cyc) / total_ops;
+#else
+    (void)base_cyc;
+    (void)l0_cyc;
+    out.baseline_cyc = 0.0;
+    out.l0_cyc = 0.0;
+#endif
+    out.speedup = (out.l0_ns > 0.0) ? (out.baseline_ns / out.l0_ns) : 1.0;
+
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    if (enable_pmu) {
+        l0::PmuCounters pmu;
+        if (pmu.available()) {
+            auto sb = pmu.measure([&] { fn_base(); });
+            auto sl = pmu.measure([&] { fn_l0(); });
+            if (sb.available && sl.available) {
+                out.has_pmu = true;
+                out.baseline_ipc = sb.ipc();
+                out.l0_ipc = sl.ipc();
+                out.baseline_branch_misses = sb.branch_misses;
+                out.l0_branch_misses = sl.branch_misses;
+            }
+        }
+    }
+#else
+    (void)enable_pmu;
+#endif
+    out.ran = true;
+}
+
+// =============================================================================
+// Deterministic PRNG for reproducible test datasets
+// =============================================================================
+inline uint64_t splitmix64(uint64_t& state) noexcept {
+    uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+// =============================================================================
+// 1. PURE MATH: Branchless 32-step Integer Square Root (u64)
+// =============================================================================
+inline constexpr l0::FixedString kSrcIsqrt = R"(fn isqrt_u64(n: u64) -> u64 {
+    let mut rem: u64 = n;
+    let mut res: u64 = 0;
+    unroll for i in 0..32 {
+        let bit = 1 << (62 - i * 2);
+        let trial = res + bit;
+        let ge = rem >= trial;
+        rem = if ge { rem - trial } else { rem };
+        res = (res >> 1) + if ge { bit } else { 0 };
+    }
+    return res;
+})";
+inline constexpr auto kIsqrt = l0::compile<kSrcIsqrt>();
+static_assert(l0::audit(kIsqrt).branches == 0 && l0::audit(kIsqrt).idivs == 0);
+static_assert(kIsqrt(0ULL) == 0ULL && kIsqrt(15ULL) == 3ULL && kIsqrt(16ULL) == 4ULL);
+static_assert(kIsqrt(1000000000000ULL) == 1000000ULL);
+
+[[gnu::noinline]] inline uint64_t cpp_isqrt_newton(uint64_t n) noexcept {
+    if (n < 2) return n;
+    uint64_t x = 1ULL << ((64 - std::countl_zero(n) + 1) >> 1);
+    while (true) {
+        uint64_t y = (x + n / x) >> 1;
+        if (y >= x) return x;
+        x = y;
+    }
+}
+
+// =============================================================================
+// 2. PURE MATH: Fixed-Modulus Fast Exponentiation (powmod mod 10^9+7)
+// =============================================================================
+inline constexpr l0::FixedString kSrcPowmod = R"(fn powmod_1e9p7(base: u64, exp: u64) -> u64 {
+    let mut b: u64 = base % 1000000007;
+    let mut acc: u64 = 1;
+    unroll for i in 0..30 {
+        let bit = (exp >> i) & 1;
+        let prod = (acc * b) % 1000000007;
+        acc = if bit != 0 { prod } else { acc };
+        b = (b * b) % 1000000007;
+    }
+    return acc;
+})";
+inline constexpr auto kPowmod = l0::compile<kSrcPowmod>();
+static_assert(l0::audit(kPowmod).branches == 0 && l0::audit(kPowmod).idivs == 0);
+static_assert(kPowmod(2ULL, 10ULL) == 1024ULL);
+
+[[gnu::noinline]] inline uint64_t cpp_powmod_naive(uint64_t base, uint64_t exp, uint64_t mod) noexcept {
+    uint64_t acc = 1;
+    base %= mod;
+    while (exp > 0) {
+        if (exp & 1ULL) acc = (acc * base) % mod;
+        base = (base * base) % mod;
+        exp >>= 1;
+    }
+    return acc;
+}
+
+// =============================================================================
+// 3. PURE MATH: Fixed-Size 4x4 Matrix-Vector Multiply (SimdF32 SoA)
+// =============================================================================
+inline constexpr l0::FixedString kSrcMat4Vec4 = R"(fn mat4_vec4(
+    v: in_rec,
+    out: out_rec
+) -> u64 {
+    // Fixed orthonormal + projection 4x4 transform (16 FMA ops, 0 branches)
+    let x = v.x; let y = v.y; let z = v.z; let w = v.w;
+    out.ox = 0.8660254 * x - 0.5000000 * y + 0.1250000 * z + 1.5000000 * w;
+    out.oy = 0.5000000 * x + 0.8660254 * y - 0.2500000 * z - 0.7500000 * w;
+    out.oz = -0.1250000 * x + 0.2500000 * y + 0.9600000 * z + 0.2500000 * w;
+    out.ow = 0.0500000 * x - 0.0250000 * y + 0.1000000 * z + 1.0000000 * w;
+    return 1;
+})";
+inline constexpr auto kMat4Vec4 = l0::compile<kSrcMat4Vec4>();
+static_assert(l0::audit(kMat4Vec4).branches == 0 && l0::audit(kMat4Vec4).idivs == 0);
+
+[[gnu::noinline]] inline void cpp_mat4_vec4_scalar(
+    int n, const float* x, const float* y, const float* z, const float* w,
+    float* ox, float* oy, float* oz, float* ow) noexcept {
+    for (int i = 0; i < n; ++i) {
+        const float vx = x[i], vy = y[i], vz = z[i], vw = w[i];
+        ox[i] =  0.8660254f * vx - 0.5000000f * vy + 0.1250000f * vz + 1.5000000f * vw;
+        oy[i] =  0.5000000f * vx + 0.8660254f * vy - 0.2500000f * vz - 0.7500000f * vw;
+        oz[i] = -0.1250000f * vx + 0.2500000f * vy + 0.9600000f * vz + 0.2500000f * vw;
+        ow[i] =  0.0500000f * vx - 0.0250000f * vy + 0.1000000f * vz + 1.0000000f * vw;
+    }
+}
+
+// =============================================================================
+// 4. PURE MATH: Collatz Stopping Time (Branchless 16-step Unrolled Chunk)
+// =============================================================================
+inline constexpr l0::FixedString kSrcCollatz = R"(fn collatz_16(n_in: u64) -> (u64, u64) {
+    let mut n: u64 = n_in;
+    let mut steps: u64 = 0;
+    unroll for i in 0..16 {
+        let active = n > 1;
+        let is_odd = (n & 1) != 0;
+        let nxt = if is_odd { n * 3 + 1 } else { n >> 1 };
+        n = if active { nxt } else { n };
+        steps = steps + if active { 1 } else { 0 };
+    }
+    return (n, steps);
+})";
+inline constexpr auto kCollatz16 = l0::compile<kSrcCollatz>();
+static_assert(l0::audit(kCollatz16).branches == 0 && l0::audit(kCollatz16).idivs == 0);
+
+[[gnu::noinline]] inline uint64_t cpp_collatz_branching(uint64_t n) noexcept {
+    uint64_t steps = 0;
+    while (n > 1) {
+        if (n & 1ULL) n = 3 * n + 1;
+        else          n >>= 1;
+        ++steps;
+    }
+    return steps;
+}
+
+inline uint64_t l0_collatz_steps(uint64_t n) noexcept {
+    uint64_t total = 0;
+    while (n > 1) {
+        auto [rn, rs] = kCollatz16(n);
+        n = std::bit_cast<uint64_t>(rn);
+        total += std::bit_cast<uint64_t>(rs);
+    }
+    return total;
+}
+
+// =============================================================================
+// 5. PURE MATH: Binary GCD (Branchless 16-step Stein's Kernel)
+// =============================================================================
+inline constexpr l0::FixedString kSrcBinaryGcd = R"(fn bgcd_step16(a_in: u64, b_in: u64) -> (u64, u64) {
+    let mut a: u64 = a_in;
+    let mut b: u64 = b_in;
+    unroll for i in 0..16 {
+        let done = b == 0;
+        let b_even = (b & 1) == 0;
+        let b_shift = b >> 1;
+        // When b is odd, ensure a <= b via cmov swap, then b = (b - a) >> 1
+        let swap = a > b;
+        let lo = if swap { b } else { a };
+        let hi = if swap { a } else { b };
+        let diff_shift = (hi - lo) >> 1;
+        a = if done { a } else { if b_even { a } else { lo } };
+        b = if done { 0 } else { if b_even { b_shift } else { diff_shift } };
+    }
+    return (a, b);
+})";
+inline constexpr auto kBinaryGcd16 = l0::compile<kSrcBinaryGcd>();
+static_assert(l0::audit(kBinaryGcd16).branches == 0 && l0::audit(kBinaryGcd16).idivs == 0);
+
+[[gnu::noinline]] inline uint64_t cpp_euclid_gcd(uint64_t a, uint64_t b) noexcept {
+    while (b != 0) {
+        uint64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+inline uint64_t l0_binary_gcd(uint64_t a, uint64_t b) noexcept {
+    if (a == 0) return b;
+    if (b == 0) return a;
+    const unsigned shift = static_cast<unsigned>(std::countr_zero(a | b));
+    a >>= std::countr_zero(a);
+    b >>= std::countr_zero(b);
+    while (b != 0) {
+        auto [ra, rb] = kBinaryGcd16(a, b);
+        a = std::bit_cast<uint64_t>(ra);
+        b = std::bit_cast<uint64_t>(rb);
+    }
+    return a << shift;
+}
+
+// =============================================================================
+// 6. PURE MATH: 3-Tier Sieve of Eratosthenes (L0 Bit-Pack & 2-3-5 Wheel Kernels)
+// =============================================================================
+inline constexpr l0::FixedString kSrcSieveBit = R"(fn sieve_odd_bit(odd_val: u64) -> (u64, u64) {
+    // Maps odd integer (2k+1) -> (word_index, bit_mask) with pure shifts & masks
+    let idx = odd_val >> 1;
+    let word = idx >> 6;
+    let mask = 1 << (idx & 63);
+    return (word, mask);
+})";
+inline constexpr auto kSieveOddBit = l0::compile<kSrcSieveBit>();
+static_assert(l0::audit(kSieveOddBit).branches == 0 && l0::audit(kSieveOddBit).idivs == 0);
+
+// Tier 1: Naive byte array
+[[gnu::noinline]] inline uint64_t sieve_tier1_naive(uint32_t limit) {
+    std::vector<uint8_t> is_comp(limit + 1, 0);
+    if (limit < 2) return 0;
+    for (uint32_t p = 2; static_cast<uint64_t>(p) * p <= limit; ++p) {
+        if (!is_comp[p]) {
+            for (uint32_t m = p * p; m <= limit; m += p) is_comp[m] = 1;
+        }
+    }
+    uint64_t cnt = 0;
+    for (uint32_t i = 2; i <= limit; ++i) cnt += (is_comp[i] == 0);
+    return cnt;
+}
+
+// Tier 2: Odds-only bit-packed uint64_t using L0 shift/mask kernel
+[[gnu::noinline]] inline uint64_t sieve_tier2_bitpacked(uint32_t limit) {
+    if (limit < 2) return 0;
+    const uint32_t odd_count = (limit - 1) / 2 + 1;
+    const uint32_t words = (odd_count + 63) / 64;
+    std::vector<uint64_t> bits(words, 0ULL);
+    for (uint32_t p = 3; static_cast<uint64_t>(p) * p <= limit; p += 2) {
+        auto [rw0, rm0] = kSieveOddBit(p);
+        const uint64_t w0 = std::bit_cast<uint64_t>(rw0);
+        const uint64_t m0 = std::bit_cast<uint64_t>(rm0);
+        if ((bits[w0] & m0) == 0) {
+            const uint32_t step = p << 1;
+            for (uint32_t m = p * p; m <= limit; m += step) {
+                auto [rw, rmask] = kSieveOddBit(m);
+                bits[std::bit_cast<uint64_t>(rw)] |= std::bit_cast<uint64_t>(rmask);
+            }
+        }
+    }
+    uint64_t cnt = 1; // prime 2
+    for (uint32_t n = 3; n <= limit; n += 2) {
+        auto [rw, rmask] = kSieveOddBit(n);
+        cnt += ((bits[std::bit_cast<uint64_t>(rw)] & std::bit_cast<uint64_t>(rmask)) == 0);
+    }
+    return cnt;
+}
+
+// Tier 3: L1d-segmented (32 KB) 2-3-5 wheel-factorized bit-packed sieve
+[[gnu::noinline]] inline uint64_t sieve_tier3_segmented_wheel(uint32_t limit) {
+    if (limit < 2) return 0;
+    if (limit < 3) return 1;
+    if (limit < 5) return 2;
+    if (limit < 7) return 3;
+
+    // Small base primes up to sqrt(limit)
+    const uint32_t sq = static_cast<uint32_t>(kIsqrt(limit));
+    std::vector<uint8_t> small_comp(sq + 1, 0);
+    std::vector<uint32_t> primes;
+    std::vector<uint32_t> next_odd_idx; // odd index (m >> 1) of next multiple
+    for (uint32_t p = 3; p <= sq; p += 2) {
+        if (!small_comp[p]) {
+            if (p >= 7) {
+                primes.push_back(p);
+                next_odd_idx.push_back((p * p) >> 1);
+            }
+            for (uint32_t m = p * p; m <= sq; m += (p << 1)) small_comp[m] = 1;
+        }
+    }
+
+    // Precompute 15-odd-bit (mod 30 -> 3*5) pattern for multiples of 3 and 5
+    // Bit k represents odd number (2*k + 1). Mark multiples of 3 and 5.
+    constexpr uint32_t kSegBytes = 32768; // 32 KB fits inside L1d cache
+    constexpr uint32_t kSegWords = kSegBytes / 8;
+    constexpr uint32_t kSegBits  = kSegWords * 64; // 262,144 odd numbers = span of 524,288 integers
+    std::array<uint64_t, 15> wheel35{};
+    for (uint32_t w = 0; w < 15; ++w) {
+        uint64_t mask = 0;
+        for (uint32_t b = 0; b < 64; ++b) {
+            uint64_t odd_val = 2ULL * (w * 64ULL + b) + 1ULL;
+            if ((odd_val % 3ULL) == 0 || (odd_val % 5ULL) == 0) mask |= (1ULL << b);
+        }
+        wheel35[w] = mask;
+    }
+
+    std::vector<uint64_t> seg(kSegWords);
+    const uint32_t max_odd_idx = (limit - 1) >> 1; // odd_val = 2*idx + 1 <= limit
+    uint64_t total_primes = 3; // 2, 3, 5
+
+    for (uint32_t low = 0; low <= max_odd_idx; low += kSegBits) {
+        const uint32_t high = std::min(low + kSegBits - 1, max_odd_idx);
+        const uint32_t seg_odd_cnt = high - low + 1;
+        const uint32_t seg_words = (seg_odd_cnt + 63) >> 6;
+
+        // Pre-fill segment with 3-5 wheel pattern (eliminates all marking of p=3 and p=5!)
+        uint32_t wphase = (low >> 6) % 15;
+        for (uint32_t w = 0; w < seg_words; ++w) {
+            seg[w] = wheel35[wphase];
+            if (++wphase == 15) wphase = 0;
+        }
+        if (low == 0) seg[0] |= 1ULL; // 1 is not prime
+
+        // Mark multiples of primes >= 7 inside this L1d segment
+        for (std::size_t pi = 0; pi < primes.size(); ++pi) {
+            const uint32_t p = primes[pi];
+            uint32_t idx = next_odd_idx[pi];
+            while (idx <= high) {
+                const uint32_t rel = idx - low;
+                seg[rel >> 6] |= (1ULL << (rel & 63));
+                idx += p;
+            }
+            next_odd_idx[pi] = idx;
+        }
+
+        // Count zero bits via hardware popcnt
+        const uint32_t full_words = seg_odd_cnt >> 6;
+        for (uint32_t w = 0; w < full_words; ++w) {
+            total_primes += static_cast<uint64_t>(std::popcount(~seg[w]));
+        }
+        const uint32_t rem_bits = seg_odd_cnt & 63;
+        if (rem_bits > 0) {
+            const uint64_t tail_mask = (1ULL << rem_bits) - 1ULL;
+            total_primes += static_cast<uint64_t>(std::popcount((~seg[full_words]) & tail_mask));
+        }
+    }
+    return total_primes;
+}
+
+// =============================================================================
+// 7. PURE MATH: Pascal's Triangle / Binomial Coefficients (consteval .rodata)
+// =============================================================================
+inline constexpr l0::FixedString kSrcPascalAdd = R"(fn pascal_add(a: u64, b: u64) -> u64 {
+    let s = a + b;
+    return if s >= 1000000007 { s - 1000000007 } else { s };
+})";
+inline constexpr auto kPascalAdd = l0::compile<kSrcPascalAdd>();
+static_assert(l0::audit(kPascalAdd).branches == 0 && l0::audit(kPascalAdd).idivs == 0);
+
+consteval std::array<std::array<uint64_t, 65>, 65> build_pascal_rodata() noexcept {
+    std::array<std::array<uint64_t, 65>, 65> tbl{};
+    for (std::size_t n = 0; n <= 64; ++n) {
+        tbl[n][0] = 1;
+        tbl[n][n] = 1;
+        for (std::size_t k = 1; k < n; ++k) {
+            tbl[n][k] = kPascalAdd(tbl[n - 1][k - 1], tbl[n - 1][k]);
+        }
+    }
+    return tbl;
+}
+
+inline constexpr auto kPascalTable = build_pascal_rodata();
+static_assert(kPascalTable[10][5] == 252ULL);
+static_assert(kPascalTable[20][10] == 184756ULL);
+static_assert(kPascalTable[30][15] == 155117520ULL);
+
+[[gnu::noinline]] inline uint64_t cpp_binom_runtime(uint32_t n, uint32_t k) noexcept {
+    if (k > n) return 0;
+    if (k > n - k) k = n - k;
+    constexpr uint64_t kMod = 1000000007ULL;
+    uint64_t num = 1, den = 1;
+    for (uint32_t i = 1; i <= k; ++i) {
+        num = (num * (n - k + i)) % kMod;
+        den = (den * i) % kMod;
+    }
+    return (num * cpp_powmod_naive(den, kMod - 2, kMod)) % kMod;
+}
+
+// =============================================================================
+// 8. FINANCE & QUANT: Branchless Tiered Fee + Pre-Trade Risk (u64)
+// =============================================================================
+inline constexpr l0::FixedString kSrcFeeRisk = R"(fn calc_fee(notional: u64, is_vip: u64, tier: u64) -> u64 {
+    let base_bps = if tier == 0 { 25 } else { if tier == 1 { 15 } else { 9 } };
+    let bps = if is_vip != 0 { base_bps - 4 } else { base_bps };
+    let prod = notional * bps;
+    let q = prod / 10000;
+    let r = prod % 10000;
+    let rounded = q + if r >= 5000 { 1 } else { 0 };
+    return clamp(rounded, 1, 50000);
+})";
+inline constexpr auto kFeeRisk = l0::compile<kSrcFeeRisk>();
+static_assert(l0::audit(kFeeRisk).branches == 0 && l0::audit(kFeeRisk).idivs == 0);
+
+[[gnu::noinline]] inline uint64_t cpp_fee_naive(uint64_t notional, uint64_t is_vip, uint64_t tier, uint64_t denom) noexcept {
+    uint64_t bps = 25;
+    if (tier == 1) bps = 15;
+    else if (tier >= 2) bps = 9;
+    if (is_vip != 0) bps -= 4;
+    uint64_t prod = notional * bps;
+    uint64_t q = prod / denom;
+    uint64_t r = prod % denom;
+    if (r >= denom / 2) q += 1;
+    if (q < 1) return 1;
+    if (q > 50000) return 50000;
+    return q;
+}
+
+// =============================================================================
+// 9. FINANCE & QUANT: Batch Black-Scholes Call Option Pricing (SimdF32 SoA)
+// =============================================================================
+inline constexpr l0::FixedString kSrcBlackScholes = R"(fn bs_call(
+    opt: in_rec,
+    out: out_rec
+) -> u64 {
+    let s = opt.s;
+    let k = opt.k;
+    let r = opt.r;
+    let v = opt.v;
+    let t = opt.t;
+    let sqrt_t = fast_sqrt(t);
+    let vol_t = v * sqrt_t;
+    let d1 = (fast_log(s / k) + (r + 0.5 * v * v) * t) / vol_t;
+    let d2 = d1 - vol_t;
+    let nd1 = fast_norm_cdf(d1);
+    let nd2 = fast_norm_cdf(d2);
+    let disc = fast_exp(0.0 - r * t);
+    out.price = s * nd1 - k * disc * nd2;
+    return 1;
+})";
+inline constexpr auto kBlackScholes = l0::compile<kSrcBlackScholes>();
+static_assert(l0::audit(kBlackScholes).branches == 0 && l0::audit(kBlackScholes).idivs == 0);
+
+[[gnu::noinline]] inline void cpp_black_scholes_scalar(
+    int n, const float* s, const float* k, const float* r, const float* v, const float* t,
+    float* out_price) noexcept {
+    constexpr double kInvSqrt2 = 0.70710678118654752440;
+    for (int i = 0; i < n; ++i) {
+        const double si = s[i], ki = k[i], ri = r[i], vi = v[i], ti = t[i];
+        const double vt = vi * std::sqrt(ti);
+        const double d1 = (std::log(si / ki) + (ri + 0.5 * vi * vi) * ti) / vt;
+        const double d2 = d1 - vt;
+        const double nd1 = 0.5 * std::erfc(-d1 * kInvSqrt2);
+        const double nd2 = 0.5 * std::erfc(-d2 * kInvSqrt2);
+        out_price[i] = static_cast<float>(si * nd1 - ki * std::exp(-ri * ti) * nd2);
+    }
+}
+
+// =============================================================================
+// 10. FINANCE & QUANT: 2D Bicubic Surface Evaluation (SimdF32 SoA vs Scalar)
+// =============================================================================
+// Evaluates a 2D bicubic Chebyshev surface polynomial (16-term Horner/Estrin)
+// representing an implied-vol smile surface over (moneyness u, tenor v).
+inline constexpr l0::FixedString kSrcBicubic2D = R"(fn bicubic_vol_surface(
+    q: in_rec,
+    out: out_rec
+) -> u64 {
+    let x = q.u;
+    let y = q.v;
+    // 4x4 bicubic polynomial in (x, y) via nested Horner (15 FMAs, 0 branches)
+    let r0 = 0.2200 + x * (-0.0850 + x * (0.0420 + x * (-0.0080)));
+    let r1 = -0.0310 + x * ( 0.0190 + x * (-0.0070 + x * ( 0.0015)));
+    let r2 =  0.0140 + x * (-0.0060 + x * ( 0.0025 + x * (-0.0004)));
+    let r3 = -0.0030 + x * ( 0.0012 + x * (-0.0005 + x * ( 0.0001)));
+    out.vol = r0 + y * (r1 + y * (r2 + y * r3));
+    return 1;
+})";
+inline constexpr auto kBicubic2D = l0::compile<kSrcBicubic2D>();
+static_assert(l0::audit(kBicubic2D).branches == 0 && l0::audit(kBicubic2D).idivs == 0);
+
+[[gnu::noinline]] inline void cpp_bicubic_scalar(
+    int n, const float* u, const float* v, float* out_vol) noexcept {
+    for (int i = 0; i < n; ++i) {
+        const double x = u[i], y = v[i];
+        const double r0 = 0.2200 + x * (-0.0850 + x * (0.0420 + x * (-0.0080)));
+        const double r1 = -0.0310 + x * ( 0.0190 + x * (-0.0070 + x * ( 0.0015)));
+        const double r2 =  0.0140 + x * (-0.0060 + x * ( 0.0025 + x * (-0.0004)));
+        const double r3 = -0.0030 + x * ( 0.0012 + x * (-0.0005 + x * ( 0.0001)));
+        out_vol[i] = static_cast<float>(r0 + y * (r1 + y * (r2 + y * r3)));
+    }
+}
+
+// =============================================================================
+// 11. SIMD & DSP: 12-Step Unrolled 3D SDF Raymarcher (SimdF32 SoA)
+// =============================================================================
+inline constexpr l0::FixedString kSrcSdfRaymarch = R"(fn sdf_raymarch12(
+    ray: in_rec,
+    out: out_rec
+) -> u64 {
+    let mut t: f64 = 0.25;
+    unroll for step in 0..12 {
+        let px = ray.dx * t;
+        let py = ray.dy * t;
+        let pz = ray.dz * t - 4.0;
+        let d_sphere = fast_sqrt(px * px + py * py + pz * pz) - 1.35;
+        let d_floor  = py + 1.8 + 0.15 * fast_sin(px * 1.5) * fast_cos(pz * 1.5);
+        let d = min(d_sphere, d_floor);
+        t = t + clamp(d, 0.0, 2.5);
+    }
+    out.dist = t;
+    return 1;
+})";
+inline constexpr auto kSdfRaymarch = l0::compile<kSrcSdfRaymarch>();
+static_assert(l0::audit(kSdfRaymarch).branches == 0 && l0::audit(kSdfRaymarch).idivs == 0);
+
+[[gnu::noinline]] inline void cpp_sdf_raymarch_scalar(
+    int n, const float* dx, const float* dy, const float* dz, float* out_dist) noexcept {
+    for (int i = 0; i < n; ++i) {
+        float t = 0.25f;
+        const float rdx = dx[i], rdy = dy[i], rdz = dz[i];
+        for (int s = 0; s < 12; ++s) {
+            const float px = rdx * t;
+            const float py = rdy * t;
+            const float pz = rdz * t - 4.0f;
+            const float d_sphere = std::sqrt(px * px + py * py + pz * pz) - 1.35f;
+            const float d_floor  = py + 1.8f + 0.15f * std::sin(px * 1.5f) * std::cos(pz * 1.5f);
+            const float d = std::min(d_sphere, d_floor);
+            t += std::clamp(d, 0.0f, 2.5f);
+        }
+        out_dist[i] = t;
+    }
+}
+
+// =============================================================================
+// 12. SIMD & DSP: Nonlinear Audio Waveshaper + Soft Clipper (SimdF32 SoA)
+// =============================================================================
+inline constexpr l0::FixedString kSrcWaveshaper = R"(fn waveshaper(
+    in_s: in_rec,
+    out: out_rec
+) -> u64 {
+    let x = clamp(in_s.sample * 2.4, -4.0, 4.0);
+    // Smooth tanh-style saturation via fast_exp + subtle 2nd harmonic warmth
+    let e2x = fast_exp(2.0 * x);
+    let sat = (e2x - 1.0) / (e2x + 1.0);
+    let harm = 0.08 * fast_sin(x * 3.14159265);
+    out.y = clamp(sat + harm, -1.0, 1.0);
+    return 1;
+})";
+inline constexpr auto kWaveshaper = l0::compile<kSrcWaveshaper>();
+static_assert(l0::audit(kWaveshaper).branches == 0 && l0::audit(kWaveshaper).idivs == 0);
+
+[[gnu::noinline]] inline void cpp_waveshaper_scalar(
+    int n, const float* in_s, float* out_y) noexcept {
+    for (int i = 0; i < n; ++i) {
+        const float x = std::clamp(in_s[i] * 2.4f, -4.0f, 4.0f);
+        const float e2x = std::exp(2.0f * x);
+        const float sat = (e2x - 1.0f) / (e2x + 1.0f);
+        const float harm = 0.08f * std::sin(x * 3.14159265f);
+        out_y[i] = std::clamp(sat + harm, -1.0f, 1.0f);
+    }
+}
+
+// =============================================================================
+// 13. SYSTEMS: Wire Decode + CRC32 l0::map::Map + Branchless Risk Check
+// =============================================================================
+inline constexpr l0::FixedString kSrcPretradeRisk = R"(fn pretrade_risk(
+    qty: u64, px_ticks: u64, max_notional: u64, pos_limit: u64
+) -> u64 {
+    let notional = qty * px_ticks;
+    let ok_notional = notional <= max_notional;
+    let ok_qty = qty <= pos_limit;
+    return if ok_notional & ok_qty { 1 } else { 0 };
+})";
+inline constexpr auto kPretradeRisk = l0::compile<kSrcPretradeRisk>();
+static_assert(l0::audit(kPretradeRisk).branches == 0 && l0::audit(kPretradeRisk).idivs == 0);
+
+struct RiskLimitRec {
+    uint64_t max_notional = 0;
+    uint64_t pos_limit = 0;
+};
+
+struct alignas(32) WireOrderMsg {
+    l0::map::FixedBytes<8> sym{};
+    uint64_t qty = 0;
+    uint64_t px_ticks = 0;
+    uint64_t pad = 0;
+};
+
+// =============================================================================
+// 14. SYSTEMS: 2-Core Pinned SPSC Ring Burst Throughput (Native Multi-Core Only)
+// =============================================================================
+struct alignas(32) RingTickMsg {
+    uint64_t seq = 0;
+    uint64_t ts = 0;
+    uint64_t px = 0;
+    uint64_t qty = 0;
+};
+
+// =============================================================================
+// Metadata Registry
+// =============================================================================
+inline const std::vector<BenchMeta>& registry() {
+    static const std::vector<BenchMeta> kReg = {
+        {
+            "isqrt_u64", "Integer Square Root (u64)", "math", "Pure Math",
+            "M ops/s", "C++23 clz + Newton", "L0 Branchless 32-step",
+            "Bit-by-bit 32-iteration unrolled branchless integer sqrt vs. C++23 std::countl_zero + Newton loop.",
+            kSrcIsqrt.view(),
+            "uint64_t cpp_isqrt_newton(uint64_t n) {\n"
+            "    if (n < 2) return n;\n"
+            "    uint64_t x = 1ULL << ((64 - std::countl_zero(n) + 1) >> 1);\n"
+            "    while (true) {\n"
+            "        uint64_t y = (x + n / x) >> 1;\n"
+            "        if (y >= x) return x;\n"
+            "        x = y;\n"
+            "    }\n"
+            "}",
+            l0::audit(kIsqrt), true
+        },
+        {
+            "powmod_const", "Modular Exponentiation (mod 10^9+7)", "math", "Pure Math",
+            "M ops/s", "C++ while + % idiv", "L0 Unrolled Magic-Div",
+            "30-bit square-and-multiply mod 10^9+7: L0 lowers % MOD to 128-bit Granlund-Montgomery magic multiply with 0 branches.",
+            kSrcPowmod.view(),
+            "uint64_t cpp_powmod_naive(uint64_t base, uint64_t exp, uint64_t mod) {\n"
+            "    uint64_t acc = 1;\n"
+            "    base %= mod;\n"
+            "    while (exp > 0) {\n"
+            "        if (exp & 1ULL) acc = (acc * base) % mod;\n"
+            "        base = (base * base) % mod;\n"
+            "        exp >>= 1;\n"
+            "    }\n"
+            "    return acc;\n"
+            "}",
+            l0::audit(kPowmod), true
+        },
+        {
+            "mat4_vec4", "4x4 Matrix-Vector Batch (SoA)", "math", "Pure Math",
+            "M vecs/s", "C++ Scalar 4x4", "L0 SimdF32 SoA",
+            "Contiguous SoA 4x4 matrix-vector transform saturating FMA/SIMD lanes (8-wide AVX2 / 4-wide WASM SIMD128).",
+            kSrcMat4Vec4.view(),
+            "for (int i = 0; i < n; ++i) {\n"
+            "    ox[i] =  0.8660254f*x[i] - 0.5f*y[i] + 0.125f*z[i] + 1.5f*w[i];\n"
+            "    oy[i] =  0.5f*x[i] + 0.8660254f*y[i] - 0.25f*z[i] - 0.75f*w[i];\n"
+            "    oz[i] = -0.125f*x[i] + 0.25f*y[i] + 0.96f*z[i] + 0.25f*w[i];\n"
+            "    ow[i] =  0.05f*x[i] - 0.025f*y[i] + 0.1f*z[i] + 1.0f*w[i];\n"
+            "}",
+            l0::audit(kMat4Vec4), true
+        },
+        {
+            "collatz_sweep", "Collatz Stopping Time Sweep", "math", "Pure Math",
+            "M nums/s", "C++ Branching while", "L0 Branchless 16-step",
+            "Unpredictable odd/even parity trashes CPU branch predictors; L0 unrolls 16 branchless cmov steps per chunk.",
+            kSrcCollatz.view(),
+            "uint64_t cpp_collatz_branching(uint64_t n) {\n"
+            "    uint64_t steps = 0;\n"
+            "    while (n > 1) {\n"
+            "        if (n & 1ULL) n = 3 * n + 1;\n"
+            "        else          n >>= 1;\n"
+            "        ++steps;\n"
+            "    }\n"
+            "    return steps;\n"
+            "}",
+            l0::audit(kCollatz16), true
+        },
+        {
+            "binary_gcd", "Binary GCD (Stein's Algorithm)", "math", "Pure Math",
+            "M pairs/s", "C++ Euclid (a % b)", "L0 Branchless Stein-16",
+            "Replaces expensive hardware integer modulo (a % b) with branchless shift/subtract/cmov-swap steps.",
+            kSrcBinaryGcd.view(),
+            "uint64_t cpp_euclid_gcd(uint64_t a, uint64_t b) {\n"
+            "    while (b != 0) {\n"
+            "        uint64_t t = a % b;\n"
+            "        a = b;\n"
+            "        b = t;\n"
+            "    }\n"
+            "    return a;\n"
+            "}",
+            l0::audit(kBinaryGcd16), true
+        },
+        {
+            "sieve_3tier", "Sieve of Eratosthenes (3-Tier, N=1M)", "math", "Pure Math",
+            "M ints/s", "Tier 1: Naive Byte Array", "Tier 3: L1d 2-3-5 Wheel + L0",
+            "3-tier progression: Naive byte array -> Odds-only bit-packed (L0 shift/mask) -> L1d 32KB segmented 2-3-5 wheel.",
+            kSrcSieveBit.view(),
+            "// Tier 1: Naive uint8_t byte array\n"
+            "for (uint32_t p = 2; (uint64_t)p * p <= limit; ++p)\n"
+            "    if (!is_comp[p])\n"
+            "        for (uint32_t m = p * p; m <= limit; m += p)\n"
+            "            is_comp[m] = 1;",
+            l0::audit(kSieveOddBit), true
+        },
+        {
+            "pascal_rodata", "Pascal's Triangle / Binomial (.rodata)", "math", "Pure Math",
+            "M lookups/s", "C++ Runtime Multiplicative", "L0 consteval .rodata LUT",
+            "Evaluates L0 pascal_add at consteval time to emit a zero-init .rodata table of C(n,k) mod 10^9+7.",
+            kSrcPascalAdd.view(),
+            "// Runtime multiplicative C(n, k) mod 10^9+7\n"
+            "for (uint32_t i = 1; i <= k; ++i) {\n"
+            "    num = (num * (n - k + i)) % kMod;\n"
+            "    den = (den * i) % kMod;\n"
+            "}\n"
+            "return (num * powmod(den, kMod - 2, kMod)) % kMod;",
+            l0::audit(kPascalAdd), true
+        },
+        {
+            "fee_risk_u64", "Branchless Tiered Fee + Clamp (u64)", "finance", "Finance & Quant",
+            "M orders/s", "C++ Branching + idiv", "L0 Branchless Magic-Div",
+            "Unpredictable tier/VIP branches + /10000 & %10000 rounding lowered to zero branches and zero hardware divides.",
+            kSrcFeeRisk.view(),
+            "uint64_t bps = (tier == 1) ? 15 : ((tier >= 2) ? 9 : 25);\n"
+            "if (is_vip != 0) bps -= 4;\n"
+            "uint64_t prod = notional * bps;\n"
+            "uint64_t q = prod / denom, r = prod % denom;\n"
+            "if (r >= denom / 2) q += 1;\n"
+            "return std::clamp<uint64_t>(q, 1, 50000);",
+            l0::audit(kFeeRisk), true
+        },
+        {
+            "black_scholes", "Black-Scholes Option Pricing (SoA)", "finance", "Finance & Quant",
+            "M opts/s", "C++ std::log/exp/erfc", "L0 SimdF32 Quant Math",
+            "Batch European Call pricing using L0 branchless polynomial fast_log, fast_exp, fast_norm_cdf across SIMD lanes.",
+            kSrcBlackScholes.view(),
+            "const double vt = vi * std::sqrt(ti);\n"
+            "const double d1 = (std::log(si / ki) + (ri + 0.5*vi*vi)*ti) / vt;\n"
+            "const double d2 = d1 - vt;\n"
+            "const double nd1 = 0.5 * std::erfc(-d1 * kInvSqrt2);\n"
+            "const double nd2 = 0.5 * std::erfc(-d2 * kInvSqrt2);\n"
+            "out[i] = si * nd1 - ki * std::exp(-ri * ti) * nd2;",
+            l0::audit(kBlackScholes), true
+        },
+        {
+            "lut2d_bicubic", "2D Bicubic Vol Surface Eval (SoA)", "finance", "Finance & Quant",
+            "M evals/s", "C++ Scalar Bicubic", "L0 SimdF32 Bicubic",
+            "16-term 2D bicubic Chebyshev surface polynomial (nested Horner FMAs) across contiguous SoA batches.",
+            kSrcBicubic2D.view(),
+            "double r0 = 0.2200 + x*(-0.085 + x*(0.042 - 0.008*x));\n"
+            "double r1 = -0.031 + x*( 0.019 + x*(-0.007 + 0.0015*x));\n"
+            "double r2 =  0.014 + x*(-0.006 + x*( 0.0025 - 0.0004*x));\n"
+            "double r3 = -0.003 + x*( 0.0012 + x*(-0.0005 + 0.0001*x));\n"
+            "out[i] = r0 + y*(r1 + y*(r2 + y*r3));",
+            l0::audit(kBicubic2D), true
+        },
+        {
+            "sdf_raymarch", "3D SDF Raymarcher (12-step Unrolled)", "simd", "SIMD & DSP",
+            "M rays/s", "C++ Scalar Raymarch", "L0 SimdF32 Unrolled",
+            "12-step unrolled sphere+sinusoidal-floor SDF raymarcher running 8 rays/inst (AVX2) or 4 rays/inst (WASM SIMD128).",
+            kSrcSdfRaymarch.view(),
+            "for (int s = 0; s < 12; ++s) {\n"
+            "    float px = rdx*t, py = rdy*t, pz = rdz*t - 4.0f;\n"
+            "    float d_sph = std::sqrt(px*px + py*py + pz*pz) - 1.35f;\n"
+            "    float d_flr = py + 1.8f + 0.15f*std::sin(px*1.5f)*std::cos(pz*1.5f);\n"
+            "    t += std::clamp(std::min(d_sph, d_flr), 0.0f, 2.5f);\n"
+            "}",
+            l0::audit(kSdfRaymarch), true
+        },
+        {
+            "audio_waveshaper", "Audio Waveshaper + Soft Clipper", "simd", "SIMD & DSP",
+            "M smpl/s", "C++ std::exp/sin", "L0 SimdF32 DSP",
+            "Real-time nonlinear tanh-style audio saturation + 2nd-harmonic warmth across 48 kHz audio buffers.",
+            kSrcWaveshaper.view(),
+            "float x = std::clamp(in_s[i] * 2.4f, -4.0f, 4.0f);\n"
+            "float e2x = std::exp(2.0f * x);\n"
+            "float sat = (e2x - 1.0f) / (e2x + 1.0f);\n"
+            "float harm = 0.08f * std::sin(x * 3.14159265f);\n"
+            "out_y[i] = std::clamp(sat + harm, -1.0f, 1.0f);",
+            l0::audit(kWaveshaper), true
+        },
+        {
+            "wire_risk_map", "CRC32 RiskMap + Pre-Trade Risk", "systems", "Systems",
+            "M msgs/s", "std::unordered_map + C++", "l0::map::Map + L0 Risk",
+            "64B-aligned CRC32 open-addressed RiskMap::find + branchless L0 pre-trade risk check vs. std::unordered_map.",
+            kSrcPretradeRisk.view(),
+            "auto it = umap.find(msg.sym_u64);\n"
+            "if (it != umap.end()) {\n"
+            "    uint64_t notional = msg.qty * msg.px_ticks;\n"
+            "    ok += (notional <= it->second.max_notional && msg.qty <= it->second.pos_limit);\n"
+            "}",
+            l0::audit(kPretradeRisk), true
+        },
+        {
+            "spsc_ring_burst", "2-Core Pinned SPSC Ring Burst (32B)", "systems", "Systems",
+            "M msgs/s", "std::mutex + std::deque", "l0::Ring (SpinWait, 2-core)",
+            "Cache-line-padded lock-free SPSC burst throughput across 2 pinned cores (Native only; browser lacks core pinning).",
+            "// Header-only C++23 lock-free primitive (include/l0/ring.h)\n"
+            "l0::Ring<RingTickMsg, {\n"
+            "    .capacity = 4096,\n"
+            "    .pad_bytes = 128,\n"
+            "    .overflow = l0::OverflowPolicy::SpinWait\n"
+            "}> ring;",
+            "// Baseline: mutex-guarded std::deque\n"
+            "std::lock_guard<std::mutex> lk(mtx);\n"
+            "q.push_back(msg);",
+            l0::AuditReport{}, false
+        }
+    };
+    return kReg;
+}
+
+// =============================================================================
+// Benchmark Execution Dispatcher
+// =============================================================================
+inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool enable_pmu = false) {
+    BenchOutcome out{};
+    out.id = std::string(id);
+    const double sc = std::clamp(scale, 0.1, 4.0);
+    constexpr int kRounds = 8;
+
+    // 1. isqrt_u64
+    if (id == "isqrt_u64") {
+        const std::size_t N = static_cast<std::size_t>(262144 * sc);
+        std::vector<uint64_t> data(N);
+        uint64_t rng = 0x123456789abcdef0ULL;
+        for (auto& v : data) v = splitmix64(rng);
+
+        uint64_t chk_b = 0, chk_l = 0;
+        for (std::size_t i = 0; i < std::min<std::size_t>(N, 4096); ++i) {
+            uint64_t rb = cpp_isqrt_newton(data[i]);
+            uint64_t rl = kIsqrt(data[i]);
+            if (rb != rl) { out.verified = false; out.accuracy_note = "mismatch!"; return out; }
+            chk_b += rb; chk_l += rl;
+        }
+        out.verified = (chk_b == chk_l);
+        out.accuracy_note = "exact u64 match";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (uint64_t v : data) acc += cpp_isqrt_newton(v);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (uint64_t v : data) acc += kIsqrt(v);
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 2. powmod_const
+    if (id == "powmod_const") {
+        const std::size_t N = static_cast<std::size_t>(65536 * sc);
+        std::vector<uint64_t> bases(N), exps(N);
+        uint64_t rng = 0xdeadbeefcafebabeULL;
+        for (std::size_t i = 0; i < N; ++i) {
+            bases[i] = splitmix64(rng) % 1000000007ULL;
+            exps[i]  = splitmix64(rng) & ((1ULL << 30) - 1ULL);
+        }
+        volatile uint64_t vmod = 1000000007ULL;
+        const uint64_t mod = vmod;
+
+        out.verified = true;
+        for (std::size_t i = 0; i < std::min<std::size_t>(N, 2048); ++i) {
+            if (cpp_powmod_naive(bases[i], exps[i], mod) != kPowmod(bases[i], exps[i])) {
+                out.verified = false; break;
+            }
+        }
+        out.accuracy_note = out.verified ? "exact mod 10^9+7 match" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc ^= cpp_powmod_naive(bases[i], exps[i], mod);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc ^= kPowmod(bases[i], exps[i]);
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 3. mat4_vec4
+    if (id == "mat4_vec4") {
+        const int N = static_cast<int>(524288 * sc) & ~15;
+        std::vector<float> x(N), y(N), z(N), w(N);
+        std::vector<float> ox_b(N), oy_b(N), oz_b(N), ow_b(N);
+        std::vector<float> ox_l(N), oy_l(N), oz_l(N), ow_l(N);
+        uint64_t rng = 0xfeedface11223344ULL;
+        for (int i = 0; i < N; ++i) {
+            x[i] = static_cast<float>(static_cast<int64_t>(splitmix64(rng) & 0xFFFF) - 32768) * 1e-3f;
+            y[i] = static_cast<float>(static_cast<int64_t>(splitmix64(rng) & 0xFFFF) - 32768) * 1e-3f;
+            z[i] = static_cast<float>(static_cast<int64_t>(splitmix64(rng) & 0xFFFF) - 32768) * 1e-3f;
+            w[i] = 1.0f;
+        }
+        cpp_mat4_vec4_scalar(N, x.data(), y.data(), z.data(), w.data(),
+                             ox_b.data(), oy_b.data(), oz_b.data(), ow_b.data());
+        l0::run_soa<l0::SimdF32>(kMat4Vec4, N,
+            l0::soa_fields(l0::soa_in<"x">(x.data()), l0::soa_in<"y">(y.data()),
+                           l0::soa_in<"z">(z.data()), l0::soa_in<"w">(w.data())),
+            l0::soa_fields(l0::soa_out<"ox">(ox_l.data()), l0::soa_out<"oy">(oy_l.data()),
+                           l0::soa_out<"oz">(oz_l.data()), l0::soa_out<"ow">(ow_l.data())));
+
+        float max_err = 0.0f;
+        for (int i = 0; i < std::min(N, 4096); ++i) {
+            max_err = std::max(max_err, std::abs(ox_b[i] - ox_l[i]));
+            max_err = std::max(max_err, std::abs(oy_b[i] - oy_l[i]));
+            max_err = std::max(max_err, std::abs(oz_b[i] - oz_l[i]));
+            max_err = std::max(max_err, std::abs(ow_b[i] - ow_l[i]));
+        }
+        out.verified = (max_err < 1e-4f);
+        std::ostringstream ss;
+        ss << "max abs err " << std::scientific << std::setprecision(1) << max_err;
+        out.accuracy_note = ss.str();
+
+        measure_interleaved(kRounds, static_cast<uint64_t>(N), enable_pmu,
+            [&] {
+                cpp_mat4_vec4_scalar(N, x.data(), y.data(), z.data(), w.data(),
+                                     ox_b.data(), oy_b.data(), oz_b.data(), ow_b.data());
+                l0::do_not_optimize(ox_b[0]);
+            },
+            [&] {
+                l0::run_soa<l0::SimdF32>(kMat4Vec4, N,
+                    l0::soa_fields(l0::soa_in<"x">(x.data()), l0::soa_in<"y">(y.data()),
+                                   l0::soa_in<"z">(z.data()), l0::soa_in<"w">(w.data())),
+                    l0::soa_fields(l0::soa_out<"ox">(ox_l.data()), l0::soa_out<"oy">(oy_l.data()),
+                                   l0::soa_out<"oz">(oz_l.data()), l0::soa_out<"ow">(ow_l.data())));
+                l0::do_not_optimize(ox_l[0]);
+            }, out);
+        return out;
+    }
+
+    // 4. collatz_sweep
+    if (id == "collatz_sweep") {
+        const std::size_t N = static_cast<std::size_t>(65536 * sc);
+        uint64_t sum_b = 0, sum_l = 0;
+        for (std::size_t i = 1; i <= std::min<std::size_t>(N, 2048); ++i) {
+            sum_b += cpp_collatz_branching(i);
+            sum_l += l0_collatz_steps(i);
+        }
+        out.verified = (sum_b == sum_l);
+        out.accuracy_note = out.verified ? "exact step-count match" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 1; i <= N; ++i) acc += cpp_collatz_branching(i);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 1; i <= N; ++i) acc += l0_collatz_steps(i);
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 5. binary_gcd
+    if (id == "binary_gcd") {
+        const std::size_t N = static_cast<std::size_t>(131072 * sc);
+        std::vector<uint64_t> a(N), b(N);
+        uint64_t rng = 0xabcdef0123456789ULL;
+        for (std::size_t i = 0; i < N; ++i) {
+            a[i] = (splitmix64(rng) & 0xFFFFFFFFULL) + 1ULL;
+            b[i] = (splitmix64(rng) & 0xFFFFFFFFULL) + 1ULL;
+        }
+        out.verified = true;
+        for (std::size_t i = 0; i < std::min<std::size_t>(N, 2048); ++i) {
+            if (cpp_euclid_gcd(a[i], b[i]) != l0_binary_gcd(a[i], b[i])) {
+                out.verified = false; break;
+            }
+        }
+        out.accuracy_note = out.verified ? "exact gcd match" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc += cpp_euclid_gcd(a[i], b[i]);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc += l0_binary_gcd(a[i], b[i]);
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 6. sieve_3tier
+    if (id == "sieve_3tier") {
+        const uint32_t limit = static_cast<uint32_t>(1000000 * sc);
+        const uint64_t c1 = sieve_tier1_naive(limit);
+        const auto t2_0 = std::chrono::steady_clock::now();
+        const uint64_t c2 = sieve_tier2_bitpacked(limit);
+        const auto t2_1 = std::chrono::steady_clock::now();
+        const uint64_t c3 = sieve_tier3_segmented_wheel(limit);
+
+        out.verified = (c1 == c2 && c2 == c3);
+        const double t2_ms = std::chrono::duration<double, std::milli>(t2_1 - t2_0).count();
+        const double t2_mints = (t2_ms > 0.0) ? (static_cast<double>(limit) / (t2_ms * 1000.0)) : 0.0;
+        std::ostringstream ss;
+        ss << c3 << " primes (Tier2 bitpack: " << std::fixed << std::setprecision(1) << t2_mints << " M/s)";
+        out.accuracy_note = ss.str();
+
+        measure_interleaved(kRounds, limit, enable_pmu,
+            [&] {
+                uint64_t r = sieve_tier1_naive(limit);
+                l0::do_not_optimize(r);
+            },
+            [&] {
+                uint64_t r = sieve_tier3_segmented_wheel(limit);
+                l0::do_not_optimize(r);
+            }, out);
+        return out;
+    }
+
+    // 7. pascal_rodata
+    if (id == "pascal_rodata") {
+        const std::size_t N = static_cast<std::size_t>(65536 * sc);
+        std::vector<uint32_t> ns(N), ks(N);
+        uint64_t rng = 0x55aa55aa11223344ULL;
+        for (std::size_t i = 0; i < N; ++i) {
+            uint32_t n = static_cast<uint32_t>(splitmix64(rng) % 65);
+            uint32_t k = static_cast<uint32_t>(splitmix64(rng) % (n + 1));
+            ns[i] = n; ks[i] = k;
+        }
+        out.verified = true;
+        for (std::size_t i = 0; i < std::min<std::size_t>(N, 1024); ++i) {
+            if (cpp_binom_runtime(ns[i], ks[i]) != kPascalTable[ns[i]][ks[i]]) {
+                out.verified = false; break;
+            }
+        }
+        out.accuracy_note = out.verified ? "exact .rodata match (0B init)" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc ^= cpp_binom_runtime(ns[i], ks[i]);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc ^= kPascalTable[ns[i]][ks[i]];
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 8. fee_risk_u64
+    if (id == "fee_risk_u64") {
+        const std::size_t N = static_cast<std::size_t>(524288 * sc);
+        std::vector<uint64_t> notional(N), vip(N), tier(N);
+        uint64_t rng = 0x9988776655443322ULL;
+        for (std::size_t i = 0; i < N; ++i) {
+            notional[i] = (splitmix64(rng) % 50000000ULL) + 100ULL;
+            vip[i] = splitmix64(rng) & 1ULL;
+            tier[i] = splitmix64(rng) % 3ULL;
+        }
+        volatile uint64_t vdenom = 10000ULL;
+        const uint64_t denom = vdenom;
+
+        out.verified = true;
+        for (std::size_t i = 0; i < std::min<std::size_t>(N, 4096); ++i) {
+            if (cpp_fee_naive(notional[i], vip[i], tier[i], denom) != kFeeRisk(notional[i], vip[i], tier[i])) {
+                out.verified = false; break;
+            }
+        }
+        out.accuracy_note = out.verified ? "exact u64 match" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc += cpp_fee_naive(notional[i], vip[i], tier[i], denom);
+                l0::do_not_optimize(acc);
+            },
+            [&] {
+                uint64_t acc = 0;
+                for (std::size_t i = 0; i < N; ++i) acc += kFeeRisk(notional[i], vip[i], tier[i]);
+                l0::do_not_optimize(acc);
+            }, out);
+        return out;
+    }
+
+    // 9. black_scholes
+    if (id == "black_scholes") {
+        const int N = static_cast<int>(262144 * sc) & ~15;
+        std::vector<float> s(N), k(N), r(N), v(N), t(N), out_b(N), out_l(N);
+        uint64_t rng = 0x3141592653589793ULL;
+        for (int i = 0; i < N; ++i) {
+            auto uf = [&]() { return static_cast<float>(splitmix64(rng) & 0xFFFFFF) / 16777216.0f; };
+            s[i] = 80.0f + 40.0f * uf();
+            k[i] = 80.0f + 40.0f * uf();
+            r[i] = 0.01f + 0.06f * uf();
+            v[i] = 0.12f + 0.38f * uf();
+            t[i] = 0.10f + 1.90f * uf();
+        }
+        cpp_black_scholes_scalar(N, s.data(), k.data(), r.data(), v.data(), t.data(), out_b.data());
+        l0::run_soa<l0::SimdF32>(kBlackScholes, N,
+            l0::soa_fields(l0::soa_in<"s">(s.data()), l0::soa_in<"k">(k.data()),
+                           l0::soa_in<"r">(r.data()), l0::soa_in<"v">(v.data()),
+                           l0::soa_in<"t">(t.data())),
+            l0::soa_fields(l0::soa_out<"price">(out_l.data())));
+
+        float max_rel = 0.0f;
+        for (int i = 0; i < std::min(N, 4096); ++i) {
+            float denom = std::max(1.0f, std::abs(out_b[i]));
+            max_rel = std::max(max_rel, std::abs(out_b[i] - out_l[i]) / denom);
+        }
+        out.verified = (max_rel < 5e-4f);
+        std::ostringstream ss;
+        ss << "max rel err " << std::scientific << std::setprecision(1) << max_rel;
+        out.accuracy_note = ss.str();
+
+        measure_interleaved(kRounds, static_cast<uint64_t>(N), enable_pmu,
+            [&] {
+                cpp_black_scholes_scalar(N, s.data(), k.data(), r.data(), v.data(), t.data(), out_b.data());
+                l0::do_not_optimize(out_b[0]);
+            },
+            [&] {
+                l0::run_soa<l0::SimdF32>(kBlackScholes, N,
+                    l0::soa_fields(l0::soa_in<"s">(s.data()), l0::soa_in<"k">(k.data()),
+                                   l0::soa_in<"r">(r.data()), l0::soa_in<"v">(v.data()),
+                                   l0::soa_in<"t">(t.data())),
+                    l0::soa_fields(l0::soa_out<"price">(out_l.data())));
+                l0::do_not_optimize(out_l[0]);
+            }, out);
+        return out;
+    }
+
+    // 10. lut2d_bicubic
+    if (id == "lut2d_bicubic") {
+        const int N = static_cast<int>(524288 * sc) & ~15;
+        std::vector<float> u(N), v(N), out_b(N), out_l(N);
+        uint64_t rng = 0x2718281828459045ULL;
+        for (int i = 0; i < N; ++i) {
+            u[i] = (static_cast<float>(splitmix64(rng) & 0xFFFF) / 32768.0f) - 1.0f;
+            v[i] = (static_cast<float>(splitmix64(rng) & 0xFFFF) / 32768.0f) - 1.0f;
+        }
+        cpp_bicubic_scalar(N, u.data(), v.data(), out_b.data());
+        l0::run_soa<l0::SimdF32>(kBicubic2D, N,
+            l0::soa_fields(l0::soa_in<"u">(u.data()), l0::soa_in<"v">(v.data())),
+            l0::soa_fields(l0::soa_out<"vol">(out_l.data())));
+
+        float max_err = 0.0f;
+        for (int i = 0; i < std::min(N, 4096); ++i) max_err = std::max(max_err, std::abs(out_b[i] - out_l[i]));
+        out.verified = (max_err < 1e-5f);
+        std::ostringstream ss;
+        ss << "max abs err " << std::scientific << std::setprecision(1) << max_err;
+        out.accuracy_note = ss.str();
+
+        measure_interleaved(kRounds, static_cast<uint64_t>(N), enable_pmu,
+            [&] {
+                cpp_bicubic_scalar(N, u.data(), v.data(), out_b.data());
+                l0::do_not_optimize(out_b[0]);
+            },
+            [&] {
+                l0::run_soa<l0::SimdF32>(kBicubic2D, N,
+                    l0::soa_fields(l0::soa_in<"u">(u.data()), l0::soa_in<"v">(v.data())),
+                    l0::soa_fields(l0::soa_out<"vol">(out_l.data())));
+                l0::do_not_optimize(out_l[0]);
+            }, out);
+        return out;
+    }
+
+    // 11. sdf_raymarch
+    if (id == "sdf_raymarch") {
+        const int N = static_cast<int>(131072 * sc) & ~15;
+        std::vector<float> dx(N), dy(N), dz(N), out_b(N), out_l(N);
+        uint64_t rng = 0x1111222233334444ULL;
+        for (int i = 0; i < N; ++i) {
+            float x = (static_cast<float>(splitmix64(rng) & 0xFFFF) / 32768.0f) - 1.0f;
+            float y = (static_cast<float>(splitmix64(rng) & 0xFFFF) / 32768.0f) - 1.0f;
+            float z = 1.5f;
+            float inv = 1.0f / std::sqrt(x * x + y * y + z * z);
+            dx[i] = x * inv; dy[i] = y * inv; dz[i] = z * inv;
+        }
+        cpp_sdf_raymarch_scalar(N, dx.data(), dy.data(), dz.data(), out_b.data());
+        l0::run_soa<l0::SimdF32>(kSdfRaymarch, N,
+            l0::soa_fields(l0::soa_in<"dx">(dx.data()), l0::soa_in<"dy">(dy.data()), l0::soa_in<"dz">(dz.data())),
+            l0::soa_fields(l0::soa_out<"dist">(out_l.data())));
+
+        float max_err = 0.0f;
+        for (int i = 0; i < std::min(N, 4096); ++i) max_err = std::max(max_err, std::abs(out_b[i] - out_l[i]));
+        out.verified = (max_err < 1e-2f);
+        std::ostringstream ss;
+        ss << "max abs err " << std::scientific << std::setprecision(1) << max_err;
+        out.accuracy_note = ss.str();
+
+        measure_interleaved(kRounds, static_cast<uint64_t>(N), enable_pmu,
+            [&] {
+                cpp_sdf_raymarch_scalar(N, dx.data(), dy.data(), dz.data(), out_b.data());
+                l0::do_not_optimize(out_b[0]);
+            },
+            [&] {
+                l0::run_soa<l0::SimdF32>(kSdfRaymarch, N,
+                    l0::soa_fields(l0::soa_in<"dx">(dx.data()), l0::soa_in<"dy">(dy.data()), l0::soa_in<"dz">(dz.data())),
+                    l0::soa_fields(l0::soa_out<"dist">(out_l.data())));
+                l0::do_not_optimize(out_l[0]);
+            }, out);
+        return out;
+    }
+
+    // 12. audio_waveshaper
+    if (id == "audio_waveshaper") {
+        const int N = static_cast<int>(524288 * sc) & ~15;
+        std::vector<float> in_s(N), out_b(N), out_l(N);
+        for (int i = 0; i < N; ++i) {
+            in_s[i] = std::sin(static_cast<float>(i) * 0.031f) * 0.9f +
+                      std::cos(static_cast<float>(i) * 0.007f) * 0.35f;
+        }
+        cpp_waveshaper_scalar(N, in_s.data(), out_b.data());
+        l0::run_soa<l0::SimdF32>(kWaveshaper, N,
+            l0::soa_fields(l0::soa_in<"sample">(in_s.data())),
+            l0::soa_fields(l0::soa_out<"y">(out_l.data())));
+
+        float max_err = 0.0f;
+        for (int i = 0; i < std::min(N, 4096); ++i) max_err = std::max(max_err, std::abs(out_b[i] - out_l[i]));
+        out.verified = (max_err < 1e-3f);
+
+        measure_interleaved(kRounds, static_cast<uint64_t>(N), enable_pmu,
+            [&] {
+                cpp_waveshaper_scalar(N, in_s.data(), out_b.data());
+                l0::do_not_optimize(out_b[0]);
+            },
+            [&] {
+                l0::run_soa<l0::SimdF32>(kWaveshaper, N,
+                    l0::soa_fields(l0::soa_in<"sample">(in_s.data())),
+                    l0::soa_fields(l0::soa_out<"y">(out_l.data())));
+                l0::do_not_optimize(out_l[0]);
+            }, out);
+
+        const double x_rt = (out.l0_mops * 1e6) / 48000.0;
+        std::ostringstream ss;
+        ss << "max err " << std::scientific << std::setprecision(1) << max_err
+           << " (" << std::fixed << std::setprecision(0) << x_rt << "x RT @ 48kHz)";
+        out.accuracy_note = ss.str();
+        return out;
+    }
+
+    // 13. wire_risk_map
+    if (id == "wire_risk_map") {
+        const std::size_t N = static_cast<std::size_t>(262144 * sc);
+        static constexpr std::array<l0::map::FixedBytes<8>, 16> kSyms = {
+            "AAPL    ", "MSFT    ", "NVDA    ", "AMZN    ",
+            "GOOG    ", "META    ", "TSLA    ", "AMD     ",
+            "INTC    ", "JPM     ", "GS      ", "SPY     ",
+            "QQQ     ", "IWM     ", "ESZ6    ", "NQZ6    "
+        };
+        l0::map::Map<l0::map::FixedBytes<8>, RiskLimitRec, 64> l0_map;
+        std::unordered_map<uint64_t, RiskLimitRec> std_map;
+        std_map.reserve(64);
+        for (std::size_t i = 0; i < kSyms.size(); ++i) {
+            RiskLimitRec rec{50000000ULL + i * 10000000ULL, 5000ULL + i * 500ULL};
+            l0_map.insert(kSyms[i], rec);
+            uint64_t key_u64 = 0;
+            std::memcpy(&key_u64, kSyms[i].bytes.data(), 8);
+            std_map.emplace(key_u64, rec);
+        }
+
+        std::vector<WireOrderMsg> msgs(N);
+        uint64_t rng = 0x7766554433221100ULL;
+        for (std::size_t i = 0; i < N; ++i) {
+            msgs[i].sym = kSyms[splitmix64(rng) & 15ULL];
+            msgs[i].qty = (splitmix64(rng) % 10000ULL) + 1ULL;
+            msgs[i].px_ticks = (splitmix64(rng) % 20000ULL) + 100ULL;
+        }
+
+        auto run_std = [&]() -> uint64_t {
+            uint64_t passed = 0;
+            for (const auto& m : msgs) {
+                uint64_t key_u64 = 0;
+                std::memcpy(&key_u64, m.sym.bytes.data(), 8);
+                auto it = std_map.find(key_u64);
+                if (it != std_map.end()) {
+                    const uint64_t notional = m.qty * m.px_ticks;
+                    if (notional <= it->second.max_notional && m.qty <= it->second.pos_limit) {
+                        ++passed;
+                    }
+                }
+            }
+            return passed;
+        };
+        auto run_l0 = [&]() -> uint64_t {
+            uint64_t passed = 0;
+            for (const auto& m : msgs) {
+                auto [ok, rec] = l0_map.find(m.sym);
+                passed += ok & kPretradeRisk(m.qty, m.px_ticks, rec.max_notional, rec.pos_limit);
+            }
+            return passed;
+        };
+
+        const uint64_t p_std = run_std();
+        const uint64_t p_l0  = run_l0();
+        out.verified = (p_std == p_l0);
+        out.accuracy_note = out.verified ? "exact pass-count match" : "mismatch!";
+
+        measure_interleaved(kRounds, N, enable_pmu,
+            [&] { uint64_t r = run_std(); l0::do_not_optimize(r); },
+            [&] { uint64_t r = run_l0();  l0::do_not_optimize(r); }, out);
+        return out;
+    }
+
+    // 14. spsc_ring_burst (Native multi-core only)
+    if (id == "spsc_ring_burst") {
+#if !defined(__EMSCRIPTEN__)
+        const uint64_t N = static_cast<uint64_t>(2000000 * sc);
+        auto run_mutex_deque = [&]() -> uint64_t {
+            std::mutex mtx;
+            std::deque<RingTickMsg> q;
+            uint64_t rx_sum = 0;
+            std::thread cons([&] {
+                l0::thread::pin_current_thread(1);
+                uint64_t got = 0;
+                while (got < N) {
+                    RingTickMsg m{};
+                    bool has = false;
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        if (!q.empty()) { m = q.front(); q.pop_front(); has = true; }
+                    }
+                    if (has) { rx_sum += m.seq; ++got; }
+                }
+            });
+            std::thread prod([&] {
+                l0::thread::pin_current_thread(0);
+                for (uint64_t i = 0; i < N; ++i) {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    q.push_back(RingTickMsg{i, i * 3, 1000 + (i & 63), 100});
+                }
+            });
+            prod.join();
+            cons.join();
+            return rx_sum;
+        };
+
+        auto run_l0_ring = [&]() -> uint64_t {
+            using RingT = l0::Ring<RingTickMsg, l0::RingConfig{
+                .capacity = 4096,
+                .pad_bytes = 128,
+                .overflow = l0::OverflowPolicy::SpinWait
+            }>;
+            auto ring = std::make_unique<RingT>();
+            uint64_t rx_sum = 0;
+            std::thread cons([&] {
+                l0::thread::pin_current_thread(1);
+                RingTickMsg m{};
+                for (uint64_t i = 0; i < N; ++i) {
+                    while (!ring->try_pop(m)) l0::cpu_pause();
+                    rx_sum += m.seq;
+                }
+            });
+            std::thread prod([&] {
+                l0::thread::pin_current_thread(0);
+                for (uint64_t i = 0; i < N; ++i) {
+                    ring->try_push(RingTickMsg{i, i * 3, 1000 + (i & 63), 100});
+                }
+            });
+            prod.join();
+            cons.join();
+            return rx_sum;
+        };
+
+        const uint64_t expected = (N * (N - 1)) / 2;
+        const auto tb0 = std::chrono::steady_clock::now();
+        const uint64_t sb = run_mutex_deque();
+        const auto tb1 = std::chrono::steady_clock::now();
+        const auto tl0 = std::chrono::steady_clock::now();
+        const uint64_t sl = run_l0_ring();
+        const auto tl1 = std::chrono::steady_clock::now();
+
+        out.verified = (sb == expected && sl == expected);
+        const double b_ns = std::chrono::duration<double, std::nano>(tb1 - tb0).count() / static_cast<double>(N);
+        const double l_ns = std::chrono::duration<double, std::nano>(tl1 - tl0).count() / static_cast<double>(N);
+        out.baseline_ns = b_ns;
+        out.l0_ns = l_ns;
+        out.baseline_mops = 1000.0 / b_ns;
+        out.l0_mops = 1000.0 / l_ns;
+        out.speedup = b_ns / l_ns;
+        out.total_ops = N;
+        out.ran = true;
+        std::ostringstream ss;
+        ss << "exact checksum (" << std::fixed << std::setprecision(1) << (out.l0_mops * 32.0 / 1000.0) << " GB/s)";
+        out.accuracy_note = ss.str();
+#else
+        out.ran = false;
+        out.verified = true;
+        out.accuracy_note = "Native multi-core only (see AVX2 reference)";
+#endif
+        return out;
+    }
+
+    return out;
+}
+
+} // namespace l0bench

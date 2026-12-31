@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L0 Formal Throughput Benchmarks — Live WASM SIMD128 &amp; Native AVX2</title>
+<style>
+  :root {
+    --bg:#0b0f17; --panel:#111723; --panel2:#161e2e; --border:#243044;
+    --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399;
+    --red:#f87171; --amber:#fbbf24; --violet:#a78bfa;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  .app { display:grid; grid-template-rows:42px 1fr; height:100vh; height:100dvh; }
+
+  nav { display:flex; align-items:center; gap:6px; padding:0 12px; background:#0d121c; border-bottom:1px solid var(--border); overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+  nav::-webkit-scrollbar { display:none; }
+  nav .brand { font-weight:800; color:var(--accent); margin-right:6px; font-size:14px; flex-shrink:0; }
+  nav a { color:var(--muted); text-decoration:none; padding:4px 9px; border-radius:6px; font-size:12px; flex-shrink:0; }
+  nav a:hover { color:#fff; background:#182232; }
+  nav a.active { color:#fff; background:#0284c7; font-weight:600; }
+  .spacer { flex:1; }
+
+  .badge { font-size:10.5px; padding:2px 7px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--border); font-family:ui-monospace,monospace; white-space:nowrap; }
+  .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
+  .badge.warn { color:var(--amber); border-color:#78350f; background:#291906; }
+  .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
+  .badge.accent { color:#7dd3fc; border-color:#0369a1; background:#082f49; }
+
+  button, select { background:var(--panel2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:#0284c7; border-color:#0ea5e9; color:#fff; font-weight:600; }
+  button.primary:hover { background:#0369a1; }
+
+  .main { display:grid; grid-template-columns:270px 1fr 420px; min-height:0; }
+  .sidebar { background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; min-height:0; }
+  .search { padding:8px; border-bottom:1px solid var(--border); }
+  .search input { width:100%; background:var(--bg); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:6px 8px; font-size:12px; outline:none; }
+  .search input:focus { border-color:var(--accent); }
+  .tree { overflow-y:auto; flex:1; padding:6px 0; -webkit-overflow-scrolling:touch; }
+  details.grp { margin:2px 0; }
+  details.grp summary { list-style:none; cursor:pointer; padding:6px 10px; font-size:12px; font-weight:700; color:#cbd5e1; display:flex; align-items:center; gap:6px; user-select:none; }
+  details.grp summary::-webkit-details-marker { display:none; }
+  details.grp summary:hover { background:#18212f; color:#fff; }
+  details.grp summary .chev { font-size:9px; color:var(--muted); width:10px; transition:transform .12s; }
+  details.grp[open] summary .chev { transform:rotate(90deg); }
+  details.grp summary .cnt { margin-left:auto; font-size:10px; color:var(--muted); background:#1e293b; padding:1px 6px; border-radius:999px; font-weight:500; }
+  .item { padding:6px 10px 6px 22px; cursor:pointer; display:flex; align-items:center; gap:6px; font-size:12px; color:#c9d1d9; border-left:2px solid transparent; }
+  .item:hover { background:#1a2433; }
+  .item.active { background:#14253a; color:#fff; border-left-color:var(--accent); font-weight:600; }
+  .item .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .item .spd { font:700 10.5px ui-monospace,monospace; color:var(--green); flex-shrink:0; }
+  .item .spd.dim { color:var(--muted); font-weight:500; }
+
+  .center { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--border); }
+  .toolbar { display:flex; align-items:center; gap:7px; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  .scroll { overflow-y:auto; flex:1; padding:12px; display:flex; flex-direction:column; gap:12px; -webkit-overflow-scrolling:touch; }
+
+  /* Upfront Caveats Banner */
+  .caveats { background:#1d1507; border:1px solid #854d0e; border-radius:9px; padding:10px 12px; font-size:12px; color:#fef3c7; }
+  .caveats summary { cursor:pointer; font-weight:700; color:var(--amber); display:flex; align-items:center; gap:8px; list-style:none; }
+  .caveats summary::-webkit-details-marker { display:none; }
+  .caveats ul { margin:8px 0 2px; padding-left:18px; display:flex; flex-direction:column; gap:4px; color:#fde68a; }
+  .caveats li strong { color:#fff; }
+
+  /* Summary Cards */
+  .cards { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:9px 11px; }
+  .card .k { font-size:10px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .card .v { font-size:18px; font-weight:700; margin-top:2px; font-family:ui-monospace,monospace; }
+  .card .sub { font-size:10.5px; color:var(--muted); margin-top:1px; }
+
+  /* Benchmark Rows */
+  .bench-list { display:flex; flex-direction:column; gap:8px; }
+  .brow { background:var(--panel); border:1px solid var(--border); border-radius:9px; padding:10px 12px; cursor:pointer; transition:border-color .12s; }
+  .brow:hover { border-color:#3b5272; }
+  .brow.active { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,189,248,.35); }
+  .brow-top { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+  .brow-title { font-weight:700; font-size:13px; color:#f8fafc; }
+  .brow-desc { font-size:11.5px; color:var(--muted); margin-bottom:8px; }
+
+  .bars { display:flex; flex-direction:column; gap:5px; }
+  .bar-row { display:grid; grid-template-columns:155px 1fr 125px; align-items:center; gap:8px; font:11px ui-monospace,monospace; }
+  .bar-lbl { color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bar-track { height:14px; background:#090d14; border:1px solid #1e293b; border-radius:4px; overflow:hidden; position:relative; }
+  .bar-fill { height:100%; border-radius:3px; transition:width .25s ease; }
+  .bar-fill.base { background:#475569; }
+  .bar-fill.l0 { background:linear-gradient(90deg,#0284c7,#38bdf8); }
+  .bar-fill.nat { background:linear-gradient(90deg,#059669,#34d399); }
+  .bar-val { text-align:right; color:#e2e8f0; white-space:nowrap; }
+  .brow-foot { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:7px; padding-top:6px; border-top:1px solid #1b2434; font:11px ui-monospace,monospace; color:var(--muted); }
+
+  /* Right Inspector */
+  .inspector { background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  .tabs { display:flex; gap:4px; padding:8px 10px; border-bottom:1px solid var(--border); background:#0e1420; }
+  .tab { padding:4px 9px; border-radius:5px; cursor:pointer; font-size:12px; color:var(--muted); border:1px solid transparent; }
+  .tab.active { background:#172538; color:var(--accent); border-color:#1e3a5f; font-weight:600; }
+  .insp-body { overflow-y:auto; flex:1; padding:12px; display:flex; flex-direction:column; gap:10px; -webkit-overflow-scrolling:touch; }
+  .audit-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
+  .acard { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:7px 8px; }
+  .acard .k { font-size:9.5px; color:var(--muted); text-transform:uppercase; }
+  .acard .v { font:700 15px ui-monospace,monospace; margin-top:2px; }
+  .acard .v.ok { color:var(--green); }
+  pre.code { margin:0; padding:10px; background:#080c13; border:1px solid var(--border); border-radius:7px; font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; color:#dbeafe; overflow-x:auto; white-space:pre; }
+  .cmp-table { width:100%; border-collapse:collapse; font:11.5px ui-monospace,monospace; }
+  .cmp-table th, .cmp-table td { padding:6px 8px; border-bottom:1px solid #1e293b; text-align:left; }
+  .cmp-table th { color:var(--muted); font-weight:600; font-size:10.5px; text-transform:uppercase; }
+
+  .mob-bar { display:none; background:var(--panel); border-top:1px solid var(--border); }
+  .mob-bar button { flex:1; border:none; border-radius:0; background:transparent; color:var(--muted); padding:10px 6px; font-size:12px; font-weight:600; }
+  .mob-bar button.active { color:var(--accent); box-shadow:inset 0 2px 0 var(--accent); background:#172538; }
+
+  @media (max-width:1080px) {
+    .main { grid-template-columns:230px 1fr 340px; }
+    .cards { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width:768px) {
+    .app { grid-template-rows:42px 1fr 42px; }
+    .main { grid-template-columns:1fr; }
+    .sidebar, .center, .inspector { display:none; border-right:none; }
+    body.m-list .sidebar { display:flex; }
+    body.m-results .center { display:flex; }
+    body.m-code .inspector { display:flex; }
+    .mob-bar { display:flex; }
+    .bar-row { grid-template-columns:115px 1fr 95px; }
+  }
+</style>
+</head>
+<body class="m-results">
+<div class="app">
+  <nav>
+    <span class="brand">L0</span>
+    <a href="../">Studio</a>
+    <a href="./" class="active">Benchmarks</a>
+    <a href="../itch_pipeline/">ITCH Pipeline</a>
+    <a href="../game_of_life/">Game of Life</a>
+    <a href="../audio_viz/">Audio Viz</a>
+    <a href="../fractal_viz/">Fractal Viz</a>
+    <a href="../trench_runner/">Trench Runner</a>
+    <a href="../horde_survivor/">Horde Survivor</a>
+    <div class="spacer"></div>
+    <span id="wasmStatus" class="badge">Loading WASM...</span>
+  </nav>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="search">
+        <input id="searchBox" type="text" placeholder="Filter 14 benchmarks...">
+      </div>
+      <div id="tree" class="tree"></div>
+    </aside>
+
+    <section class="center">
+      <div class="toolbar">
+        <button id="btnRunAll" class="primary" disabled>Run All (WASM)</button>
+        <button id="btnRunCat" disabled>Run Selected Category</button>
+        <select id="scaleSel" title="Batch size multiplier">
+          <option value="0.25">Batch 0.25x (Fast)</option>
+          <option value="0.5" selected>Batch 0.5x (Balanced)</option>
+          <option value="1.0">Batch 1.0x (Full)</option>
+        </select>
+        <select id="catSel">
+          <option value="all">All Categories (14)</option>
+          <option value="math">Pure Math (7)</option>
+          <option value="finance">Finance &amp; Quant (3)</option>
+          <option value="simd">SIMD &amp; DSP (2)</option>
+          <option value="systems">Systems (2)</option>
+        </select>
+        <div class="spacer"></div>
+        <button id="btnCopyMd">Copy Markdown</button>
+        <button id="btnExportCsv">Export CSV</button>
+      </div>
+
+      <div class="scroll">
+        <details class="caveats" open>
+          <summary>
+            <span>&#9888; WebAssembly Benchmark Caveats (Read Before Comparing Numbers)</span>
+            <span class="badge warn">Browser Sandbox</span>
+          </summary>
+          <ul>
+            <li><strong>Coarsened Browser Timers:</strong> Browsers reduce <code>performance.now()</code> resolution (~100 &mu;s) for Spectre mitigations. Each WASM benchmark runs large batches (64k&ndash;1M ops, interleaved AB/BA) so timer quantization stays under ~1%.</li>
+            <li><strong>WASM SIMD128 (4-wide) vs. Native AVX2 (8-wide):</strong> Your browser executes 128-bit WASM SIMD128 without hardware FMA. Native Linux builds execute 256-bit AVX2 + FMA (shown side-by-side via the Native AVX2 Reference snapshot).</li>
+            <li><strong>No RDTSC, PMU, or Core Pinning:</strong> WebAssembly cannot read CPU cycle counters, Linux <code>perf_event_open</code> counters (IPC / branch misses), or pin threads to physical cores—so <strong>2-Core SPSC Ring Burst</strong> displays the Native AVX2 measurement only.</li>
+            <li><strong>Publication-Grade Numbers:</strong> For cycle-accurate RDTSC + PMU benchmarking, build and run <code>./build-release/examples/benchmarks/l0_benchmarks --pmu</code> natively.</li>
+          </ul>
+        </details>
+
+        <div class="cards">
+          <div class="card">
+            <div class="k">WASM Run Status</div>
+            <div id="statRun" class="v">0 / 13</div>
+            <div id="statVerified" class="sub">Click Run All (WASM)</div>
+          </div>
+          <div class="card">
+            <div class="k">Live WASM Geomean</div>
+            <div id="statWasmGeo" class="v" style="color:var(--accent)">&mdash;</div>
+            <div class="sub">L0 vs. C++ Baseline</div>
+          </div>
+          <div class="card">
+            <div class="k">Native AVX2 Geomean</div>
+            <div id="statNatGeo" class="v" style="color:var(--green)">&mdash;</div>
+            <div id="statNatCpu" class="sub">Loading native_results.json...</div>
+          </div>
+          <div class="card">
+            <div class="k">Audit Guarantee</div>
+            <div class="v" style="color:var(--green)">0 br / 0 div</div>
+            <div class="sub">consteval static_assert</div>
+          </div>
+        </div>
+
+        <div id="benchList" class="bench-list"></div>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <div class="tabs">
+        <div class="tab active" data-tab="l0">L0 Kernel &amp; Audit</div>
+        <div class="tab" data-tab="cpp">C++ Baseline</div>
+        <div class="tab" data-tab="cmp">AVX2 vs WASM</div>
+      </div>
+      <div id="inspBody" class="insp-body"></div>
+    </aside>
+  </div>
+
+  <div class="mob-bar">
+    <button data-mob="m-list">Benchmarks</button>
+    <button data-mob="m-results" class="active">Results</button>
+    <button data-mob="m-code">Code &amp; Audit</button>
+  </div>
+</div>
+
+<script src="./l0_benchmarks.js"></script>
+<script>
+let Mod = null;
+let registry = [];
+let nativeRef = null;
+let wasmResults = {};
+let selectedId = null;
+let activeTab = 'l0';
+let isRunning = false;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtNum = v => v >= 1000 ? v.toFixed(0) : (v >= 100 ? v.toFixed(1) : v.toFixed(2));
+
+function geomean(vals) {
+  const pos = vals.filter(v => v > 0 && Number.isFinite(v));
+  if (!pos.length) return null;
+  const s = pos.reduce((a, v) => a + Math.log(v), 0);
+  return Math.exp(s / pos.length);
+}
+
+function updateStats() {
+  const wasmSupported = registry.filter(m => m.wasm_supported);
+  const done = wasmSupported.filter(m => wasmResults[m.id]?.ran);
+  const passed = done.filter(m => wasmResults[m.id]?.verified);
+  $('statRun').textContent = `${done.length} / ${wasmSupported.length}`;
+  $('statVerified').textContent = done.length ? `${passed.length}/${done.length} verified PASS` : 'Click Run All (WASM)';
+
+  const wGeo = geomean(done.map(m => wasmResults[m.id].speedup));
+  $('statWasmGeo').textContent = wGeo ? `${wGeo.toFixed(2)}x` : '—';
+
+  if (nativeRef?.results) {
+    const nVals = Object.values(nativeRef.results).map(r => r.speedup);
+    const nGeo = geomean(nVals);
+    $('statNatGeo').textContent = nGeo ? `${nGeo.toFixed(2)}x` : '—';
+    $('statNatCpu').textContent = `${nativeRef.isa || 'AVX2'} · ${nativeRef.compiler || ''}`;
+  }
+}
+
+function renderTree() {
+  const q = $('searchBox').value.trim().toLowerCase();
+  const groups = [
+    { key: 'math', label: 'Pure Math' },
+    { key: 'finance', label: 'Finance & Quant' },
+    { key: 'simd', label: 'SIMD & DSP' },
+    { key: 'systems', label: 'Systems' }
+  ];
+  let html = '';
+  for (const g of groups) {
+    const items = registry.filter(m => m.category === g.key &&
+      (!q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)));
+    if (!items.length) continue;
+    html += `<details class="grp" open><summary><span class="chev">&#9654;</span>${esc(g.label)}<span class="cnt">${items.length}</span></summary>`;
+    for (const m of items) {
+      const wr = wasmResults[m.id];
+      const nr = nativeRef?.results?.[m.id];
+      const spdTxt = wr?.ran ? `${wr.speedup.toFixed(2)}x` : (nr ? `${nr.speedup.toFixed(1)}x*` : '—');
+      const spdCls = wr?.ran ? 'spd' : 'spd dim';
+      html += `<div class="item ${m.id === selectedId ? 'active' : ''}" data-id="${esc(m.id)}">` +
+              `<span class="nm">${esc(m.name)}</span><span class="${spdCls}">${spdTxt}</span></div>`;
+    }
+    html += `</details>`;
+  }
+  $('tree').innerHTML = html;
+  $('tree').querySelectorAll('.item').forEach(el => {
+    el.onclick = () => {
+      selectedId = el.dataset.id;
+      renderTree();
+      renderList();
+      renderInspector();
+      if (window.innerWidth <= 768) setMob('m-results');
+    };
+  });
+}
+
+function renderList() {
+  const cat = $('catSel').value;
+  const q = $('searchBox').value.trim().toLowerCase();
+  const items = registry.filter(m =>
+    (cat === 'all' || m.category === cat) &&
+    (!q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)));
+
+  let html = '';
+  for (const m of items) {
+    const wr = wasmResults[m.id];
+    const nr = nativeRef?.results?.[m.id];
+    const maxMops = Math.max(
+      wr?.ran ? wr.baseline_mops : 0,
+      wr?.ran ? wr.l0_mops : 0,
+      nr ? nr.baseline_mops : 0,
+      nr ? nr.l0_mops : 0,
+      1e-6
+    );
+    const pct = v => `${Math.max(2, Math.min(100, (v / maxMops) * 100)).toFixed(1)}%`;
+
+    let badges = `<span class="badge">${esc(m.cat_label)}</span>`;
+    if (wr?.ran) {
+      badges += `<span class="badge ${wr.verified ? 'ok' : 'err'}">${wr.verified ? 'PASS' : 'FAIL'}</span>`;
+      badges += `<span class="badge accent">WASM ${wr.speedup.toFixed(2)}x</span>`;
+    } else if (!m.wasm_supported) {
+      badges += `<span class="badge warn">Native Multi-Core Only</span>`;
+    }
+    if (nr) {
+      badges += `<span class="badge ok">AVX2 ${nr.speedup.toFixed(2)}x</span>`;
+    }
+
+    let barsHtml = '';
+    if (wr?.ran) {
+      barsHtml += `
+        <div class="bar-row">
+          <span class="bar-lbl">WASM ${esc(m.baseline_label)}</span>
+          <div class="bar-track"><div class="bar-fill base" style="width:${pct(wr.baseline_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(wr.baseline_mops)} ${esc(m.unit)}</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">WASM ${esc(m.l0_label)}</span>
+          <div class="bar-track"><div class="bar-fill l0" style="width:${pct(wr.l0_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(wr.l0_mops)} ${esc(m.unit)}</span>
+        </div>`;
+    }
+    if (nr) {
+      barsHtml += `
+        <div class="bar-row">
+          <span class="bar-lbl">AVX2 ${esc(m.baseline_label)}</span>
+          <div class="bar-track"><div class="bar-fill base" style="width:${pct(nr.baseline_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(nr.baseline_mops)} ${esc(m.unit)}</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">AVX2 ${esc(m.l0_label)}</span>
+          <div class="bar-track"><div class="bar-fill nat" style="width:${pct(nr.l0_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(nr.l0_mops)} ${esc(m.unit)}</span>
+        </div>`;
+    }
+
+    const note = wr?.ran ? wr.accuracy_note : (nr ? `Native ref: ${nr.accuracy_note}` : 'Not run in browser yet');
+    const pmuTxt = (nr?.has_pmu) ? ` · AVX2 IPC ${nr.baseline_ipc.toFixed(2)}→${nr.l0_ipc.toFixed(2)} · bmiss ${nr.baseline_branch_misses}→${nr.l0_branch_misses}` : '';
+
+    html += `
+      <div class="brow ${m.id === selectedId ? 'active' : ''}" data-id="${esc(m.id)}">
+        <div class="brow-top">
+          <span class="brow-title">${esc(m.name)}</span>
+          ${badges}
+          <div class="spacer"></div>
+          ${m.wasm_supported ? `<button class="btn-run-one" data-idx="${m.index}" ${isRunning ? 'disabled' : ''}>Run</button>` : ''}
+        </div>
+        <div class="brow-desc">${esc(m.description)}</div>
+        <div class="bars">${barsHtml}</div>
+        <div class="brow-foot">
+          <span>${esc(note)}${esc(pmuTxt)}</span>
+        </div>
+      </div>`;
+  }
+  $('benchList').innerHTML = html;
+  $('benchList').querySelectorAll('.brow').forEach(el => {
+    el.onclick = e => {
+      if (e.target.classList.contains('btn-run-one')) return;
+      selectedId = el.dataset.id;
+      renderTree();
+      renderList();
+      renderInspector();
+    };
+  });
+  $('benchList').querySelectorAll('.btn-run-one').forEach(btn => {
+    btn.onclick = async e => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.idx);
+      selectedId = registry[idx].id;
+      await runIndices([idx]);
+    };
+  });
+}
+
+function renderInspector() {
+  const m = registry.find(x => x.id === selectedId) || registry[0];
+  if (!m) return;
+  const wr = wasmResults[m.id];
+  const nr = nativeRef?.results?.[m.id];
+
+  if (activeTab === 'l0') {
+    const a = m.audit;
+    const hasAudit = a && a.instrs > 0;
+    const auditHtml = hasAudit ? `
+      <div class="audit-grid">
+        <div class="acard"><div class="k">Branches</div><div class="v ok">${a.branches}</div></div>
+        <div class="acard"><div class="k">Int Divs</div><div class="v ok">${a.idivs}</div></div>
+        <div class="acard"><div class="k">IR Instrs</div><div class="v">${a.instrs}</div></div>
+        <div class="acard"><div class="k">Magic Divs</div><div class="v">${a.magic_divs}</div></div>
+        <div class="acard"><div class="k">Selects</div><div class="v">${a.selects}</div></div>
+        <div class="acard"><div class="k">Unrolled</div><div class="v">${a.unrolled_iters}</div></div>
+      </div>` : `<div class="badge accent">Header-only C++23 Lock-Free Primitive (include/l0/ring.h)</div>`;
+    $('inspBody').innerHTML = `
+      <div style="font-weight:700;font-size:13.5px">${esc(m.name)}</div>
+      <div style="font-size:11.5px;color:var(--muted)">${esc(m.description)}</div>
+      ${auditHtml}
+      <pre class="code">${esc(m.l0_source)}</pre>`;
+  } else if (activeTab === 'cpp') {
+    $('inspBody').innerHTML = `
+      <div style="font-weight:700;font-size:13.5px">Baseline: ${esc(m.baseline_label)}</div>
+      <div style="font-size:11.5px;color:var(--muted)">Compiled with <code>-O3</code> in the same binary, timed via interleaved AB/BA rounds with <code>l0::do_not_optimize()</code>.</div>
+      <pre class="code">${esc(m.cpp_source)}</pre>`;
+  } else {
+    $('inspBody').innerHTML = `
+      <div style="font-weight:700;font-size:13.5px">${esc(m.name)} — Platform Comparison</div>
+      <table class="cmp-table">
+        <tr><th>Metric</th><th>Live WASM SIMD128</th><th>Native AVX2 Ref</th></tr>
+        <tr><td>Baseline (${esc(m.unit)})</td><td>${wr?.ran ? fmtNum(wr.baseline_mops) : '—'}</td><td>${nr ? fmtNum(nr.baseline_mops) : '—'}</td></tr>
+        <tr><td>L0 (${esc(m.unit)})</td><td>${wr?.ran ? fmtNum(wr.l0_mops) : '—'}</td><td>${nr ? fmtNum(nr.l0_mops) : '—'}</td></tr>
+        <tr><td>Baseline ns/op</td><td>${wr?.ran ? wr.baseline_ns.toFixed(2) : '—'}</td><td>${nr ? nr.baseline_ns.toFixed(2) : '—'}</td></tr>
+        <tr><td>L0 ns/op</td><td>${wr?.ran ? wr.l0_ns.toFixed(2) : '—'}</td><td>${nr ? nr.l0_ns.toFixed(2) : '—'}</td></tr>
+        <tr><td>Cycles/op (Base → L0)</td><td>N/A (no RDTSC)</td><td>${nr && nr.l0_cyc > 0 ? `${nr.baseline_cyc.toFixed(1)} → ${nr.l0_cyc.toFixed(1)}` : '—'}</td></tr>
+        <tr><td>Speedup</td><td><strong>${wr?.ran ? wr.speedup.toFixed(2) + 'x' : '—'}</strong></td><td><strong style="color:var(--green)">${nr ? nr.speedup.toFixed(2) + 'x' : '—'}</strong></td></tr>
+        <tr><td>PMU IPC (Base → L0)</td><td>N/A</td><td>${nr?.has_pmu ? `${nr.baseline_ipc.toFixed(2)} → ${nr.l0_ipc.toFixed(2)}` : 'N/A'}</td></tr>
+        <tr><td>Verification</td><td>${wr?.ran ? (wr.verified ? 'PASS' : 'FAIL') : '—'}</td><td>${nr ? (nr.verified ? 'PASS' : 'FAIL') : '—'}</td></tr>
+      </table>
+      ${nativeRef ? `<div style="font-size:11px;color:var(--muted)">Native Ref: ${esc(nativeRef.cpu)} · ${esc(nativeRef.isa)} · ${esc(nativeRef.compiler)}</div>` : ''}`;
+  }
+}
+
+async function runIndices(indices) {
+  if (!Mod || isRunning) return;
+  isRunning = true;
+  $('btnRunAll').disabled = true;
+  $('btnRunCat').disabled = true;
+  const scale = Number($('scaleSel').value);
+  for (let k = 0; k < indices.length; ++k) {
+    const idx = indices[k];
+    const m = registry[idx];
+    if (!m.wasm_supported) continue;
+    $('wasmStatus').className = 'badge warn';
+    $('wasmStatus').textContent = `Running ${k + 1}/${indices.length}: ${m.id}...`;
+    await new Promise(r => setTimeout(r, 20)); // yield so UI updates cleanly
+    const raw = Mod.ccall('bench_run_json', 'string', ['number', 'number'], [idx, scale]);
+    wasmResults[m.id] = JSON.parse(raw);
+    updateStats();
+    renderTree();
+    renderList();
+    if (selectedId === m.id) renderInspector();
+  }
+  isRunning = false;
+  $('btnRunAll').disabled = false;
+  $('btnRunCat').disabled = false;
+  $('wasmStatus').className = 'badge ok';
+  $('wasmStatus').textContent = 'WASM SIMD128 Ready';
+  renderList();
+}
+
+function buildMarkdown() {
+  let md = `### L0 Formal Throughput Benchmarks\n`;
+  if (nativeRef) md += `- **Native Ref:** ${nativeRef.cpu} | ${nativeRef.isa} | ${nativeRef.compiler}\n`;
+  md += `- **Browser:** Live WebAssembly SIMD128 (scale ${$('scaleSel').value}x)\n\n`;
+  md += `| Category | Benchmark | Unit | WASM Base | WASM L0 | WASM Speedup | AVX2 Base | AVX2 L0 | AVX2 Speedup |\n`;
+  md += `| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n`;
+  for (const m of registry) {
+    const w = wasmResults[m.id];
+    const n = nativeRef?.results?.[m.id];
+    md += `| ${m.cat_label} | ${m.name} | ${m.unit} | ${w?.ran ? fmtNum(w.baseline_mops) : '—'} | ${w?.ran ? fmtNum(w.l0_mops) : '—'} | ${w?.ran ? '**' + w.speedup.toFixed(2) + 'x**' : '—'} | ${n ? fmtNum(n.baseline_mops) : '—'} | ${n ? fmtNum(n.l0_mops) : '—'} | ${n ? '**' + n.speedup.toFixed(2) + 'x**' : '—'} |\n`;
+  }
+  return md;
+}
+
+function buildCsv() {
+  let csv = 'id,category,name,unit,wasm_base_mops,wasm_l0_mops,wasm_speedup,avx2_base_mops,avx2_l0_mops,avx2_speedup\n';
+  for (const m of registry) {
+    const w = wasmResults[m.id];
+    const n = nativeRef?.results?.[m.id];
+    csv += `${m.id},${m.category},"${m.name}",${m.unit},${w?.ran ? w.baseline_mops.toFixed(3) : ''},${w?.ran ? w.l0_mops.toFixed(3) : ''},${w?.ran ? w.speedup.toFixed(3) : ''},${n ? n.baseline_mops.toFixed(3) : ''},${n ? n.l0_mops.toFixed(3) : ''},${n ? n.speedup.toFixed(3) : ''}\n`;
+  }
+  return csv;
+}
+
+function setMob(cls) {
+  document.body.classList.remove('m-list', 'm-results', 'm-code');
+  document.body.classList.add(cls);
+  document.querySelectorAll('.mob-bar button').forEach(b => b.classList.toggle('active', b.dataset.mob === cls));
+}
+
+document.querySelectorAll('.tab').forEach(t => {
+  t.onclick = () => {
+    activeTab = t.dataset.tab;
+    document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === t));
+    renderInspector();
+  };
+});
+document.querySelectorAll('.mob-bar button').forEach(b => { b.onclick = () => setMob(b.dataset.mob); });
+$('searchBox').oninput = () => { renderTree(); renderList(); };
+$('catSel').onchange = () => { renderList(); };
+$('btnRunAll').onclick = () => runIndices(registry.filter(m => m.wasm_supported).map(m => m.index));
+$('btnRunCat').onclick = () => {
+  const cat = $('catSel').value;
+  runIndices(registry.filter(m => m.wasm_supported && (cat === 'all' || m.category === cat)).map(m => m.index));
+};
+$('btnCopyMd').onclick = async () => {
+  await navigator.clipboard.writeText(buildMarkdown());
+  $('btnCopyMd').textContent = 'Copied!';
+  setTimeout(() => { $('btnCopyMd').textContent = 'Copy Markdown'; }, 1400);
+};
+$('btnExportCsv').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([buildCsv()], { type: 'text/csv' }));
+  a.download = 'l0_benchmarks.csv';
+  a.click();
+};
+
+(async () => {
+  try {
+    const resp = await fetch('./native_results.json');
+    if (resp.ok) nativeRef = await resp.json();
+  } catch (_) {}
+
+  Mod = await createL0Benchmarks();
+  const regStr = Mod.ccall('bench_registry_json', 'string', [], []);
+  registry = JSON.parse(regStr);
+  selectedId = registry[0]?.id || null;
+  $('wasmStatus').className = 'badge ok';
+  $('wasmStatus').textContent = 'WASM SIMD128 Ready';
+  $('btnRunAll').disabled = false;
+  $('btnRunCat').disabled = false;
+  updateStats();
+  renderTree();
+  renderList();
+  renderInspector();
+})();
+</script>
+</body>
+</html>
