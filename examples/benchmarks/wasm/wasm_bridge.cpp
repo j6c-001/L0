@@ -27,6 +27,36 @@ std::string json_escape(std::string_view s) {
 
 std::string g_registry_json;
 std::string g_last_result_json;
+std::string g_inspect_json;
+
+template <typename Prog>
+void fill_ir_cpp(const Prog& prog, std::string& ir_out, std::string& cpp_out) {
+    std::ostringstream ir_ss, cpp_ss;
+    l0::dump_ir(prog, ir_ss);
+    l0::emit_cpp(prog, &cpp_ss);
+    ir_out = ir_ss.str();
+    cpp_out = cpp_ss.str();
+}
+
+void inspect_kernel(std::string_view id, std::string& ir_out, std::string& cpp_out) {
+    if (id == "isqrt_u64")             fill_ir_cpp(l0bench::kIsqrt, ir_out, cpp_out);
+    else if (id == "powmod_const")     fill_ir_cpp(l0bench::kPowmod, ir_out, cpp_out);
+    else if (id == "mat4_vec4")        fill_ir_cpp(l0bench::kMat4Vec4, ir_out, cpp_out);
+    else if (id == "collatz_sweep")    fill_ir_cpp(l0bench::kCollatz16, ir_out, cpp_out);
+    else if (id == "binary_gcd")       fill_ir_cpp(l0bench::kBinaryGcd16, ir_out, cpp_out);
+    else if (id == "sieve_3tier")      fill_ir_cpp(l0bench::kSieveOddBit, ir_out, cpp_out);
+    else if (id == "pascal_rodata")    fill_ir_cpp(l0bench::kPascalAdd, ir_out, cpp_out);
+    else if (id == "fee_risk_u64")     fill_ir_cpp(l0bench::kFeeRisk, ir_out, cpp_out);
+    else if (id == "black_scholes")    fill_ir_cpp(l0bench::kBlackScholes, ir_out, cpp_out);
+    else if (id == "lut2d_bicubic")    fill_ir_cpp(l0bench::kBicubic2D, ir_out, cpp_out);
+    else if (id == "sdf_raymarch")     fill_ir_cpp(l0bench::kSdfRaymarch, ir_out, cpp_out);
+    else if (id == "audio_waveshaper") fill_ir_cpp(l0bench::kWaveshaper, ir_out, cpp_out);
+    else if (id == "wire_risk_map")    fill_ir_cpp(l0bench::kPretradeRisk, ir_out, cpp_out);
+    else {
+        ir_out = "// Header-only C++23 lock-free primitive (include/l0/ring.h) — no L0 DSL IR.";
+        cpp_out = "// Header-only C++23 lock-free primitive (include/l0/ring.h) — already native C++23.";
+    }
+}
 
 } // namespace
 
@@ -100,6 +130,22 @@ const char* bench_run_json(int index, double scale) {
        << "}";
     g_last_result_json = os.str();
     return g_last_result_json.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char* bench_inspect_json(int index) {
+    const auto& reg = l0bench::registry();
+    if (index < 0 || static_cast<std::size_t>(index) >= reg.size()) {
+        g_inspect_json = "{\"error\":\"index out of range\"}";
+        return g_inspect_json.c_str();
+    }
+    std::string ir_str, cpp_str;
+    inspect_kernel(reg[static_cast<std::size_t>(index)].id, ir_str, cpp_str);
+    std::ostringstream os;
+    os << "{\"ir\":\"" << json_escape(ir_str) << "\","
+       << "\"cpp\":\"" << json_escape(cpp_str) << "\"}";
+    g_inspect_json = os.str();
+    return g_inspect_json.c_str();
 }
 
 } // extern "C"
