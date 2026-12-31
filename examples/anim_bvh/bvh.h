@@ -98,7 +98,7 @@ inline Quat quat_normalize_scalar(Quat q) noexcept {
 }
 
 /// Smallest-three 64-bit quaternion packer:
-/// Layout: [largest:2 | a:20 | b:20 | c:20] (62 bits used, LSB-first matching L0 bitfield)
+/// Layout: [largest:2 | a:20 | b:20 | c:20] (62 bits used, LSB-first matching L01Q bitfield)
 /// Each stored component is in [-1/sqrt(2), +1/sqrt(2)], quantized to [0, (1<<20)-1].
 inline constexpr float kInvSqrt2 = 0.7071067811865475244f;
 inline constexpr float kQuantMax = 1048575.0f; // (1 << 20) - 1

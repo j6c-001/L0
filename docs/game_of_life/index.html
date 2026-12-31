@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>L0 Game of Life — 64-Cell SWAR Bitboard (WASM)</title>
+<title>L01Q Game of Life — 64-Cell SWAR Bitboard (WASM)</title>
 <style>
   :root { --bg:#070a12; --panel:#101622; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
   * { box-sizing:border-box; }
@@ -42,8 +42,8 @@
 <body>
 <div class="app">
   <nav>
-    <span class="brand">L0 WASM</span>
-    <a href="../">L0 Studio</a>
+    <span class="brand">L01Q WASM</span>
+    <a href="../">L01Q Studio</a>
     <a href="../benchmarks/">Benchmarks</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
     <a href="../game_of_life/" class="active">Game of Life</a>
@@ -57,10 +57,10 @@
     <button id="btnRun" class="primary">Pause</button>
     <button id="btnStep">Step +1</button>
     <select id="ruleSel">
-      <option value="0">L0 64-bit SWAR: Conway (B3/S23)</option>
-      <option value="1">L0 64-bit SWAR: HighLife (B36/S23)</option>
-      <option value="2">L0 64-bit SWAR: Seeds (B2/S)</option>
-      <option value="3">Live .l0 Custom Rule (SWAR LUT)</option>
+      <option value="0">L01Q 64-bit SWAR: Conway (B3/S23)</option>
+      <option value="1">L01Q 64-bit SWAR: HighLife (B36/S23)</option>
+      <option value="2">L01Q 64-bit SWAR: Seeds (B2/S)</option>
+      <option value="3">Live .l01q Custom Rule (SWAR LUT)</option>
     </select>
     <select id="toolSel" title="Tap or drag on canvas">
       <option value="0">Brush: Draw 3×3</option>
@@ -80,17 +80,17 @@
     <button id="btnClear">Clear</button>
     <label style="font-size:11px;color:var(--muted)">Turbo <input id="turbo" type="range" min="1" max="32" step="1" value="1" style="width:74px;vertical-align:middle"><span id="vTurbo">1×</span></label>
     <span style="flex:1"></span>
-    <button id="btnEdit">Edit .l0 Rule</button>
+    <button id="btnEdit">Edit .l01q Rule</button>
   </div>
 
   <div id="stage" class="stage">
     <div id="wrap" class="canvas-wrap">
       <canvas id="cv" width="512" height="256"></canvas>
-      <div id="hud" class="hud">Loading L0 64-bit SWAR WASM...</div>
+      <div id="hud" class="hud">Loading L01Q 64-bit SWAR WASM...</div>
     </div>
     <div class="editor-pane">
       <div class="ed-bar">
-        <strong>Live .l0 Rule (baked to 64-bit SWAR)</strong>
+        <strong>Live .l01q Rule (baked to 64-bit SWAR)</strong>
         <span style="flex:1"></span>
         <span id="edStatus" class="badge ok">OK</span>
       </div>
@@ -173,7 +173,7 @@ function frame(now) {
   }
   const gen = mod.ccall('life_generation', 'number', [], []);
   const pop = mod.ccall('life_popcount', 'number', [], []);
-  $('hud').innerHTML = `<b>L0 64-bit SWAR</b> (0 br) · Gen ${gen} · Pop ${pop} · <b>${mcells.toFixed(0)} Mcells/s</b> WASM (Native: <b>11.3 Bcells/s</b>) · ${fps.toFixed(0)} FPS`;
+  $('hud').innerHTML = `<b>L01Q 64-bit SWAR</b> (0 br) · Gen ${gen} · Pop ${pop} · <b>${mcells.toFixed(0)} Mcells/s</b> WASM (Native: <b>11.3 Bcells/s</b>) · ${fps.toFixed(0)} FPS`;
 }
 
 createGameOfLife().then(m => {

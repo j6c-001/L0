@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L0 ITCH 5.0 &amp; Options Quant Pipeline — Follow One 36-Byte Message (WASM)</title>
+<title>L01Q ITCH 5.0 &amp; Options Quant Pipeline — Follow One 36-Byte Message (WASM)</title>
 <style>
   :root {
     --bg:#080b12; --panel:#101622; --panel2:#151d2d; --border:#243044;
@@ -29,7 +29,7 @@
   .badge.ok { color:var(--green); border-color:#134e4a; background:#062c24; }
   .badge.err { color:var(--red); border-color:#7f1d1d; background:#2b0d0d; }
   .badge.warn { color:var(--amber); border-color:#78350f; background:#291906; }
-  .badge.l0 { color:#7dd3fc; border-color:#0369a1; background:#082f49; font-weight:700; }
+  .badge.l01q { color:#7dd3fc; border-color:#0369a1; background:#082f49; font-weight:700; }
   .badge.cpp { color:#cbd5e1; border-color:#334155; background:#1e293b; }
 
   .stage { display:grid; grid-template-columns:1fr 0px; min-height:0; transition:grid-template-columns .18s; }
@@ -120,7 +120,7 @@
   .sliders { display:flex; gap:10px; flex-wrap:wrap; font:11px ui-monospace,monospace; color:var(--muted); }
   .sliders label { display:flex; align-items:center; gap:5px; }
 
-  /* Live .l0 Editor Drawer */
+  /* Live .l01q Editor Drawer */
   .editor-pane { display:flex; flex-direction:column; border-left:1px solid var(--border); background:#0d1117; overflow:hidden; }
   .ed-bar { display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--border); font-size:12px; }
   textarea { flex:1; border:none; outline:none; resize:none; padding:12px; background:#0d1117; color:#e6edf3; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; tab-size:4; white-space:pre; overflow:auto; }
@@ -140,8 +140,8 @@
 <body>
 <div class="app">
   <nav>
-    <span class="brand">L0 WASM</span>
-    <a href="../">L0 Studio</a>
+    <span class="brand">L01Q WASM</span>
+    <a href="../">L01Q Studio</a>
     <a href="../benchmarks/">Benchmarks</a>
     <a href="../itch_pipeline/" class="active">ITCH Pipeline</a>
     <a href="../game_of_life/">Game of Life</a>
@@ -153,9 +153,9 @@
 
   <div class="bar">
     <select id="modeSel" title="Choose trading strategy & quant workload">
-      <option value="1" selected>Options: BS Vol Edge + Δ/Γ Risk (.l0)</option>
-      <option value="2">Options: Delta-Hedge Gamma Scalper (.l0)</option>
-      <option value="0">Equities: Book Imbalance + Risk (.l0)</option>
+      <option value="1" selected>Options: BS Vol Edge + Δ/Γ Risk (.l01q)</option>
+      <option value="2">Options: Delta-Hedge Gamma Scalper (.l01q)</option>
+      <option value="0">Equities: Book Imbalance + Risk (.l01q)</option>
     </select>
     <button id="btnAdd" class="primary">+ Send 36B Add ('A')</button>
     <button id="btnCancel">Cancel ('X')</button>
@@ -171,7 +171,7 @@
     </select>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
-    <button id="btnEdit">Live Edit .l0 Kernel</button>
+    <button id="btnEdit">Live Edit .l01q Kernel</button>
   </div>
 
   <div id="stage" class="stage">
@@ -181,15 +181,15 @@
         <div class="pipe-row" id="pipeRow">
           <div class="stop-pill active" data-s="1"><div class="top"><span class="num">STOP 1–2</span><span class="tag cpp">C++23</span></div><div class="nm">NIC + Core 0</div><div class="sub">DMA poll · rdtsc</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="3"><div class="top"><span class="num">STOP 3</span><span class="tag">L0 consteval</span></div><div class="nm">ITCH Decode</div><div class="sub">memcpy · magic div</div></div>
+          <div class="stop-pill" data-s="3"><div class="top"><span class="num">STOP 3</span><span class="tag">L01Q consteval</span></div><div class="nm">ITCH Decode</div><div class="sub">memcpy · magic div</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="4"><div class="top"><span class="num">STOP 4</span><span class="tag">l0::map</span></div><div class="nm">Symbol Map</div><div class="sub">CRC32 open-addr</div></div>
+          <div class="stop-pill" data-s="4"><div class="top"><span class="num">STOP 4</span><span class="tag">l01q::map</span></div><div class="nm">Symbol Map</div><div class="sub">CRC32 open-addr</div></div>
           <span class="arrow">→</span>
           <div class="stop-pill" data-s="5"><div class="top"><span class="num">STOP 5</span><span class="tag cpp">C++23</span></div><div class="nm">L2 Book</div><div class="sub">flat pool · 0 malloc</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="7"><div class="top"><span class="num">STOP 7</span><span class="tag">l0::Ring</span></div><div class="nm">SPSC Ring</div><div class="sub">Core0→Core1 acq/rel</div></div>
+          <div class="stop-pill" data-s="7"><div class="top"><span class="num">STOP 7</span><span class="tag">l01q::Ring</span></div><div class="nm">SPSC Ring</div><div class="sub">Core0→Core1 acq/rel</div></div>
           <span class="arrow">→</span>
-          <div class="stop-pill" data-s="8"><div class="top"><span class="num">STOP 8</span><span class="tag">L0 Quant+FIX</span></div><div class="nm">BS + Risk + FIX</div><div class="sub">0-branch .l0 · 35=D</div></div>
+          <div class="stop-pill" data-s="8"><div class="top"><span class="num">STOP 8</span><span class="tag">L01Q Quant+FIX</span></div><div class="nm">BS + Risk + FIX</div><div class="sub">0-branch .l01q · 35=D</div></div>
         </div>
 
         <!-- Plain-English Narrative Strip -->
@@ -199,8 +199,8 @@
         </div>
 
         <div class="cpu-bar">
-          <strong>STOP 6 · CPU UNDERNEATH (l0::audit):</strong>
-          <span id="auditLine">Strategy .l0: 0 br · 0 idiv | BS Pricer: 0 br · 0 idiv</span>
+          <strong>STOP 6 · CPU UNDERNEATH (l01q::audit):</strong>
+          <span id="auditLine">Strategy .l01q: 0 br · 0 idiv | BS Pricer: 0 br · 0 idiv</span>
           <span>|</span>
           <span>Native consteval i7-8809G: <b>371 cyc (~120 ns)</b> Core 0→Core 1 E2E</span>
         </div>
@@ -211,18 +211,18 @@
         <!-- Stop 1-3: Wire Packet & Decode -->
         <div class="card" id="card-3">
           <div class="card-hdr">
-            <span class="card-title">Stop 1–3 · 36B ITCH 5.0 Wire &amp; Decode <span class="badge l0">L0 magic_div</span></span>
+            <span class="card-title">Stop 1–3 · 36B ITCH 5.0 Wire &amp; Decode <span class="badge l0">L01Q magic_div</span></span>
             <span id="msgBadge" class="badge ok">ADD 'A' (36B)</span>
           </div>
           <div id="hexGrid" class="hex-grid"></div>
           <div id="decKv" class="kv-row"></div>
-          <div class="dim mono">UB-free <code>memcpy</code>+<code>bswap</code>; L0 <code>kPriceToTicks</code> replaces <code>div</code> with a 128-bit magic mul (35 vs 60 cyc).</div>
+          <div class="dim mono">UB-free <code>memcpy</code>+<code>bswap</code>; L01Q <code>kPriceToTicks</code> replaces <code>div</code> with a 128-bit magic mul (35 vs 60 cyc).</div>
         </div>
 
         <!-- Stop 4: CRC32 Open-Addressed Hash Table -->
         <div class="card" id="card-4">
           <div class="card-hdr">
-            <span class="card-title">Stop 4 · 32-Slot Symbol Table <span class="badge l0">l0::map (CRC32)</span></span>
+            <span class="card-title">Stop 4 · 32-Slot Symbol Table <span class="badge l0">l01q::map (CRC32)</span></span>
             <span id="mapBadge" class="badge ok">probe=1 · 0 heap</span>
           </div>
           <div id="slotsGrid" class="slots-grid"></div>
@@ -246,20 +246,20 @@
         <!-- Stop 6: Native Consteval Cycle Waterfall -->
         <div class="card" id="card-6">
           <div class="card-hdr">
-            <span class="card-title">Stop 6 · Native <code>consteval</code> L0 vs Naive C++ <span class="badge warn">i7-8809G · g++ 15.2</span></span>
+            <span class="card-title">Stop 6 · Native <code>consteval</code> L01Q vs Naive C++ <span class="badge warn">i7-8809G · g++ 15.2</span></span>
           </div>
           <div id="wfBox" style="display:flex;flex-direction:column;gap:6px"></div>
           <div class="dim">
-            <b>Blue = Native <code>consteval</code> L0</b>, Red = Naive C++.
-            Why is Stop 8 p50 51 vs 46 cyc? 98% of ticks are no-ops where naive early-returns; on the 2% that <b>actually fire</b> (p99), branchless L0 + fused FIX is <b>3.77× faster</b> (171 vs 645 cyc).
-            In this browser demo, the live editor uses <code>l0::compile_runtime()</code> for instant edits; native builds compile to the <code>consteval</code> numbers above.
+            <b>Blue = Native <code>consteval</code> L01Q</b>, Red = Naive C++.
+            Why is Stop 8 p50 51 vs 46 cyc? 98% of ticks are no-ops where naive early-returns; on the 2% that <b>actually fire</b> (p99), branchless L01Q + fused FIX is <b>3.77× faster</b> (171 vs 645 cyc).
+            In this browser demo, the live editor uses <code>l01q::compile_runtime()</code> for instant edits; native builds compile to the <code>consteval</code> numbers above.
           </div>
         </div>
 
         <!-- Stop 7: Cross-Core SPSC Ring -->
         <div class="card" id="card-7">
           <div class="card-hdr">
-            <span class="card-title">Stop 7 · Cross-Core Handoff <span class="badge l0">l0::Ring (SPSC)</span></span>
+            <span class="card-title">Stop 7 · Cross-Core Handoff <span class="badge l0">l01q::Ring (SPSC)</span></span>
             <span id="ringBadge" class="badge ok">acq/rel · 0 MFENCE</span>
           </div>
           <div id="ringCells" class="ring-cells"></div>
@@ -270,17 +270,17 @@
           <div class="dim">64B separation kills false sharing. Native 2-core ping-pong: <b>~70 ns</b> 1-way (440M msg/s burst).</div>
         </div>
 
-        <!-- Stop 8: L0 Quant Pricing (Black-Scholes + Greeks) + Live .l0 Strategy/Risk + FIX -->
+        <!-- Stop 8: L01Q Quant Pricing (Black-Scholes + Greeks) + Live .l01q Strategy/Risk + FIX -->
         <div class="card" id="card-8">
           <div class="card-hdr">
-            <span class="card-title">Stop 8 · Pricing, Risk &amp; FIX Out <span class="badge l0">L0 BS + .l0 + l0::bytes</span></span>
+            <span class="card-title">Stop 8 · Pricing, Risk &amp; FIX Out <span class="badge l0">L01Q BS + .l01q + l01q::bytes</span></span>
             <span id="riskBadge" class="badge">IDLE</span>
           </div>
 
-          <!-- Options Quant Panel (L0 consteval Black-Scholes + Greeks) -->
+          <!-- Options Quant Panel (L01Q consteval Black-Scholes + Greeks) -->
           <div class="opt-panel" id="optPanel">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-              <strong style="font-size:12px;color:#bae6fd">L0 Consteval Black-Scholes Call + Analytical Greeks (0 branches · 147 cyc native)</strong>
+              <strong style="font-size:12px;color:#bae6fd">L01Q Consteval Black-Scholes Call + Analytical Greeks (0 branches · 147 cyc native)</strong>
               <span class="badge l0" id="bsEdgeBadge">Edge</span>
             </div>
             <div class="sliders">
@@ -303,7 +303,7 @@
 
     <div class="editor-pane">
       <div class="ed-bar">
-        <strong>Live .l0 Strategy + Risk Kernel</strong>
+        <strong>Live .l01q Strategy + Risk Kernel</strong>
         <span style="flex:1"></span>
         <span id="edStatus" class="badge ok">0 branches</span>
       </div>
@@ -319,11 +319,11 @@ let mod = null, streamTimer = null, stepTimer = null, activeStop = 3, lastData =
 
 const NATIVE_WF = [
   { name: 'Stop 3: Decode+MagicDiv', l0: 35,  nv: 60,  max: 680 },
-  { name: 'Stop 4: l0::map CRC32',   l0: 29,  nv: 68,  max: 680 },
+  { name: 'Stop 4: l01q::map CRC32',   l0: 29,  nv: 68,  max: 680 },
   { name: 'Stop 5: Flat L2 Book',    l0: 93,  nv: 649, max: 680 },
   { name: 'Stop 8: Risk+FIX (p50)',  l0: 51,  nv: 46,  max: 680 },
   { name: 'Stop 8: Firing (p99)',    l0: 171, nv: 645, max: 680 },
-  { name: 'Stop 8b: L0 BS+Greeks',   l0: 147, nv: 322, max: 680 },
+  { name: 'Stop 8b: L01Q BS+Greeks',   l0: 147, nv: 322, max: 680 },
 ];
 
 const STOP_ORDER = [1, 3, 4, 5, 7, 8];
@@ -334,9 +334,9 @@ function renderWaterfall() {
       <span>${r.name}</span>
       <div class="wf-track">
         <div class="wf-naive" style="width:${Math.min(100, r.nv / r.max * 100)}%"></div>
-        <div class="wf-l0" style="width:${Math.min(100, r.l0 / r.max * 100)}%"></div>
+        <div class="wf-l0" style="width:${Math.min(100, r.l01q / r.max * 100)}%"></div>
       </div>
-      <span><b style="color:var(--accent)">${r.l0}</b> / <span style="color:var(--red)">${r.nv}</span> cyc</span>
+      <span><b style="color:var(--accent)">${r.l01q}</b> / <span style="color:var(--red)">${r.nv}</span> cyc</span>
     </div>`).join('');
 }
 
@@ -362,13 +362,13 @@ function updateNarrative(s, d) {
   const px = d.decoded.ticks ? '$' + (d.decoded.ticks / 100).toFixed(2) : '';
   const map = {
     1: ['STOP 1–2 · NIC + CORE 0', `A ${d.wire_len}-byte Nasdaq ITCH packet (#${d.seq}) lands in the NIC DMA ring. Pinned Core 0 polls it with zero syscalls and timestamps arrival with rdtsc.`],
-    3: ['STOP 3 · DECODE (L0 consteval)', `UB-free memcpy+bswap decoded ${sym} ${d.decoded.side === 'B' ? 'BUY' : 'SELL'} ${d.decoded.shares} ${px}. L0 kPriceToTicks converted price4=${d.decoded.price4} → ${d.decoded.ticks} ticks using a 128-bit magic multiply (0 idivs).`],
-    4: ['STOP 4 · SYMBOL MAP (l0::map)', `Hardware CRC32 hashed "${sym}" directly to slot ${d.map.slot} (home=${d.map.home}, probes=${d.map.probes}) in a single 64B-aligned array — no std::unordered_map pointer chasing.`],
+    3: ['STOP 3 · DECODE (L01Q consteval)', `UB-free memcpy+bswap decoded ${sym} ${d.decoded.side === 'B' ? 'BUY' : 'SELL'} ${d.decoded.shares} ${px}. L01Q kPriceToTicks converted price4=${d.decoded.price4} → ${d.decoded.ticks} ticks using a 128-bit magic multiply (0 idivs).`],
+    4: ['STOP 4 · SYMBOL MAP (l01q::map)', `Hardware CRC32 hashed "${sym}" directly to slot ${d.map.slot} (home=${d.map.home}, probes=${d.map.probes}) in a single 64B-aligned array — no std::unordered_map pointer chasing.`],
     5: ['STOP 5 · L2 ORDER BOOK (C++23)', `Updated ${sym}'s flat price ladder and 32-byte order pool slot #${d.book.pool_slot & 63} with zero malloc. New BBO: $${(d.book.bbo.bid_t/100).toFixed(2)} × $${(d.book.bbo.ask_t/100).toFixed(2)}.`],
-    7: ['STOP 7 · SPSC HANDOFF (l0::Ring)', `Core 0 published BBO into ring slot [${d.ring.slot}] with store_release on cache line 0x00; Core 1 consumed it with load_acquire on cache line 0x40 (zero MFENCE, zero false sharing).`],
-    8: ['STOP 8 · QUANT + RISK + FIX (L0)', d.mode === 0
-      ? `Live .l0 strategy + risk kernel (${d.audit.branches} br, ${d.audit.idivs} idivs) evaluated ${sym} BBO imbalance: ${d.risk.side ? 'FIRED order → encoded ' + d.risk.fix_len + 'B FIX 35=D via l0::bytes' : (d.risk.reject_mask ? 'BLOCKED by pre-trade risk bitmask=' + d.risk.reject_mask : 'book balanced, no order')}.`
-      : `L0 consteval Black-Scholes priced ${sym} $${d.opt.strike.toFixed(0)} Call at $${d.opt.fair.toFixed(2)} (Δ=${d.opt.delta.toFixed(2)}, Γ=${d.opt.gamma.toFixed(3)}, ν=${d.opt.vega.toFixed(2)}, edge=${d.opt.edge >= 0 ? '+' : ''}$${d.opt.edge.toFixed(2)}). Live .l0 risk kernel: ${d.risk.side ? 'FIRED ' + (d.risk.side === 1 ? 'BUY' : 'SELL') + ' ' + d.risk.qty + ' → FIX 35=D' : (d.risk.reject_mask ? 'REJECTED (mask=' + d.risk.reject_mask + ')' : 'no trigger')}.`],
+    7: ['STOP 7 · SPSC HANDOFF (l01q::Ring)', `Core 0 published BBO into ring slot [${d.ring.slot}] with store_release on cache line 0x00; Core 1 consumed it with load_acquire on cache line 0x40 (zero MFENCE, zero false sharing).`],
+    8: ['STOP 8 · QUANT + RISK + FIX (L01Q)', d.mode === 0
+      ? `Live .l01q strategy + risk kernel (${d.audit.branches} br, ${d.audit.idivs} idivs) evaluated ${sym} BBO imbalance: ${d.risk.side ? 'FIRED order → encoded ' + d.risk.fix_len + 'B FIX 35=D via l01q::bytes' : (d.risk.reject_mask ? 'BLOCKED by pre-trade risk bitmask=' + d.risk.reject_mask : 'book balanced, no order')}.`
+      : `L01Q consteval Black-Scholes priced ${sym} $${d.opt.strike.toFixed(0)} Call at $${d.opt.fair.toFixed(2)} (Δ=${d.opt.delta.toFixed(2)}, Γ=${d.opt.gamma.toFixed(3)}, ν=${d.opt.vega.toFixed(2)}, edge=${d.opt.edge >= 0 ? '+' : ''}$${d.opt.edge.toFixed(2)}). Live .l01q risk kernel: ${d.risk.side ? 'FIRED ' + (d.risk.side === 1 ? 'BUY' : 'SELL') + ' ' + d.risk.qty + ' → FIX 35=D' : (d.risk.reject_mask ? 'REJECTED (mask=' + d.risk.reject_mask + ')' : 'no trigger')}.`],
   };
   const [lbl, txt] = map[s] || map[3];
   $('narLbl').textContent = lbl;
@@ -405,7 +405,7 @@ function renderState(d) {
     <div class="kv"><span class="k">Stock (8B)</span><span class="v">${d.decoded.stock}</span></div>
     <div class="kv"><span class="k">Side / Shares</span><span class="v">${d.decoded.side === 'B' ? 'BUY' : 'SELL'} ${d.decoded.shares}</span></div>
     <div class="kv"><span class="k">BE price4</span><span class="v">${d.decoded.price4 || '—'}</span></div>
-    <div class="kv"><span class="k">L0 Magic Ticks</span><span class="v">${d.decoded.ticks || '—'} (${pxStr})</span></div>`;
+    <div class="kv"><span class="k">L01Q Magic Ticks</span><span class="v">${d.decoded.ticks || '—'} (${pxStr})</span></div>`;
 
   // Stop 4
   $('mapBadge').textContent = `slot=${d.map.slot} (home=${d.map.home}, probes=${d.map.probes})`;
@@ -438,7 +438,7 @@ function renderState(d) {
   ).join('');
 
   // Stop 6 Audit
-  $('auditLine').textContent = `Strategy .l0: ${d.audit.branches} br · ${d.audit.idivs} idiv · ${d.audit.selects} sel | BS Pricer: ${d.opt.bs_branches} br · ${d.opt.bs_idivs} idiv`;
+  $('auditLine').textContent = `Strategy .l01q: ${d.audit.branches} br · ${d.audit.idivs} idiv · ${d.audit.selects} sel | BS Pricer: ${d.opt.bs_branches} br · ${d.opt.bs_idivs} idiv`;
 
   // Stop 8: Options BS + Greeks panel
   const isOpt = d.mode > 0;
@@ -450,7 +450,7 @@ function renderState(d) {
     $('bsEdgeBadge').className = 'badge ' + (Math.abs(d.opt.edge) > 0.12 ? 'ok' : 'l0');
     $('optKv').innerHTML = `
       <div class="kv"><span class="k">Spot / Strike</span><span class="v">$${d.opt.spot.toFixed(2)} / $${d.opt.strike.toFixed(0)}</span></div>
-      <div class="kv"><span class="k">L0 Fair / Mkt</span><span class="v">$${d.opt.fair.toFixed(2)} / $${d.opt.mkt.toFixed(2)}</span></div>
+      <div class="kv"><span class="k">L01Q Fair / Mkt</span><span class="v">$${d.opt.fair.toFixed(2)} / $${d.opt.mkt.toFixed(2)}</span></div>
       <div class="kv"><span class="k">Δ / Γ / ν</span><span class="v">${d.opt.delta.toFixed(2)} / ${d.opt.gamma.toFixed(3)} / ${d.opt.vega.toFixed(2)}</span></div>
       <div class="kv"><span class="k">Portfolio Net Δ</span><span class="v" style="color:var(--amber)">${d.opt.net_delta.toFixed(1)}</span></div>`;
   }
@@ -482,7 +482,7 @@ function renderState(d) {
 
   $('fixBox').textContent = rk.fix_len
     ? rk.fix
-    : (rk.reject_mask > 0 ? `Blocked by L0 pre-trade risk (${reasons.join(', ')}) — 0 bytes sent to NIC.` : 'No trigger on this tick — 0 bytes sent.');
+    : (rk.reject_mask > 0 ? `Blocked by L01Q pre-trade risk (${reasons.join(', ')}) — 0 bytes sent to NIC.` : 'No trigger on this tick — 0 bytes sent.');
 
   updateNarrative(activeStop, d);
 }

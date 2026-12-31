@@ -2,10 +2,10 @@
 // Shared C++23 core for the 8-Stop Nasdaq ITCH 5.0 Trading Pipeline example.
 // Used identically by both the native 2-core pinned benchmark and the WebAssembly visualizer.
 
-#include <l0/l0.h>
-#include <l0/bytes.h>
-#include <l0/map.h>
-#include <l0/ring.h>
+#include <l01q/l01q.h>
+#include <l01q/bytes.h>
+#include <l01q/map.h>
+#include <l01q/ring.h>
 
 #include <algorithm>
 #include <array>
@@ -33,7 +33,7 @@ struct DecodedMsg {
     uint64_t order_ref = 0;
     uint8_t  side = 'B';        // 'B' or 'S'
     uint32_t shares = 0;
-    l0::map::FixedBytes<8> stock{};
+    l01q::map::FixedBytes<8> stock{};
     uint32_t price4 = 0;        // fixed-point price * 10,000 ($142.35 -> 1423500)
 };
 
@@ -156,19 +156,19 @@ inline std::size_t encode_exec_order(uint8_t* dst, const DecodedMsg& m, uint64_t
 }
 
 // =============================================================================
-// Stop 3 & 8: L0 Consteval Kernels (0 branches, 0 integer divides)
+// Stop 3 & 8: L01Q Consteval Kernels (0 branches, 0 integer divides)
 // =============================================================================
 
 /// Convert ITCH price4 (price * 10,000) into integer penny ticks ($0.01 = 100 units)
 /// using a 128-bit magic multiply instead of a 29-cycle hardware `div`.
-inline constexpr auto kPriceToTicks = l0::compile<R"(
+inline constexpr auto kPriceToTicks = l01q::compile<R"(
     fn price_to_ticks(price4: u64) -> u64 {
         return price4 / 100;
     }
 )">();
-static_assert(l0::audit(kPriceToTicks).branches == 0 && l0::audit(kPriceToTicks).idivs == 0);
+static_assert(l01q::audit(kPriceToTicks).branches == 0 && l01q::audit(kPriceToTicks).idivs == 0);
 
-/// Default L0 strategy + pre-trade risk kernel (also used as starter code in the live WASM editor).
+/// Default L01Q strategy + pre-trade risk kernel (also used as starter code in the live WASM editor).
 /// Inputs:
 ///   bid_ticks, bid_qty, ask_ticks, ask_qty : current BBO from the flat order book
 ///   position                               : current signed position (shares)
@@ -178,7 +178,7 @@ static_assert(l0::audit(kPriceToTicks).branches == 0 && l0::audit(kPriceToTicks)
 ///   order_side: 0 = no order, 1 = Buy, 2 = Sell
 ///   reject_mask bits: 1=spread_too_wide, 2=pos_limit, 4=qty_limit, 8=notional_limit
 inline constexpr char kDefaultRiskStrategySrc[] = R"(
-// L0 Strategy + Pre-Trade Risk Kernel (0 branches, 0 integer divides)
+// L01Q Strategy + Pre-Trade Risk Kernel (0 branches, 0 integer divides)
 // Inputs:  bid_t, bid_q, ask_t, ask_q, pos, max_pos, max_qty, max_notional
 // Returns: (order_side [0=none,1=buy,2=sell], qty, px_ticks, reject_mask)
 //   TRY: lower max_pos to 200 or change spread threshold from 6.0 to 2.0!
@@ -216,7 +216,7 @@ fn strategy_risk(
 }
 )";
 
-inline constexpr auto kStrategyRisk = l0::compile<R"(
+inline constexpr auto kStrategyRisk = l01q::compile<R"(
     fn strategy_risk(
         bid_t: f64, bid_q: f64,
         ask_t: f64, ask_q: f64,
@@ -248,12 +248,12 @@ inline constexpr auto kStrategyRisk = l0::compile<R"(
         return (order_side, qty, px, reject_mask);
     }
 )">();
-static_assert(l0::audit(kStrategyRisk).branches == 0 && l0::audit(kStrategyRisk).idivs == 0);
+static_assert(l01q::audit(kStrategyRisk).branches == 0 && l01q::audit(kStrategyRisk).idivs == 0);
 
-/// Consteval L0 Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs).
+/// Consteval L01Q Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs).
 /// Inputs:  S (spot), K (strike), T (years), r (rate), sigma (vol)
 /// Returns: (call_price, delta, gamma, vega)
-inline constexpr auto kBlackScholesGreeks = l0::compile<R"(
+inline constexpr auto kBlackScholesGreeks = l01q::compile<R"(
     fn bs_call_greeks(S: f64, K: f64, T: f64, r: f64, sigma: f64) -> (f64, f64, f64, f64) {
         let sqrtT = fast_sqrt(max(T, 0.0001));
         let sig_sqrtT = max(sigma * sqrtT, 0.0001);
@@ -270,7 +270,7 @@ inline constexpr auto kBlackScholesGreeks = l0::compile<R"(
         return (call_px, nd1, gamma, vega);
     }
 )">();
-static_assert(l0::audit(kBlackScholesGreeks).branches == 0 && l0::audit(kBlackScholesGreeks).idivs == 0);
+static_assert(l01q::audit(kBlackScholesGreeks).branches == 0 && l01q::audit(kBlackScholesGreeks).idivs == 0);
 
 /// Preset 1: Options Black-Scholes Vol Edge + Portfolio Delta/Gamma/Notional Risk
 /// Uses the same 8-arg signature as equities so any preset can be edited live in the same slot:
@@ -278,7 +278,7 @@ static_assert(l0::audit(kBlackScholesGreeks).branches == 0 && l0::audit(kBlackSc
 /// Returns: (order_side [0=none,1=buy,2=sell], qty, px_cents, reject_mask)
 ///   reject_mask bits: 1=edge_too_small, 2=delta_limit, 4=qty_limit, 8=notional_limit
 inline constexpr char kOptionsVolArbSrc[] = R"(
-// L0 Options Vol-Edge Strategy + Greeks Risk (0 branches, 0 idivs)
+// L01Q Options Vol-Edge Strategy + Greeks Risk (0 branches, 0 idivs)
 // Inputs:  spot_t, mkt_c, fair_c, delta_pct, net_delta, max_delta, max_qty, max_notional
 // Returns: (order_side [0=none,1=buy,2=sell], qty, px_cents, reject_mask)
 //   TRY: lower edge_min from 12.0 cents to 4.0, or tighten max_delta!
@@ -316,7 +316,7 @@ fn options_vol_arb(
 
 /// Preset 2: Options Delta-Neutral Gamma Scalper (auto-hedges underlying when |net_delta| breaches band)
 inline constexpr char kOptionsGammaScalpSrc[] = R"(
-// L0 Delta-Neutral Gamma Scalper + Risk (0 branches, 0 idivs)
+// L01Q Delta-Neutral Gamma Scalper + Risk (0 branches, 0 idivs)
 // Hedges underlying shares whenever portfolio net_delta drifts outside +/- band.
 //   TRY: lower hedge_band from 80.0 to 25.0 to hedge aggressively on every tick!
 fn options_gamma_scalp(
@@ -354,15 +354,15 @@ fn options_gamma_scalp(
 inline constexpr std::size_t kNumInstruments = 8;
 inline constexpr std::size_t kMapCapacity = 32;
 
-inline constexpr std::array<l0::map::FixedBytes<8>, kNumInstruments> kSymbols = {{
-    l0::map::FixedBytes<8>{"NVDA    "},
-    l0::map::FixedBytes<8>{"AAPL    "},
-    l0::map::FixedBytes<8>{"MSFT    "},
-    l0::map::FixedBytes<8>{"META    "},
-    l0::map::FixedBytes<8>{"AMZN    "},
-    l0::map::FixedBytes<8>{"GOOG    "},
-    l0::map::FixedBytes<8>{"TSLA    "},
-    l0::map::FixedBytes<8>{"AMD     "},
+inline constexpr std::array<l01q::map::FixedBytes<8>, kNumInstruments> kSymbols = {{
+    l01q::map::FixedBytes<8>{"NVDA    "},
+    l01q::map::FixedBytes<8>{"AAPL    "},
+    l01q::map::FixedBytes<8>{"MSFT    "},
+    l01q::map::FixedBytes<8>{"META    "},
+    l01q::map::FixedBytes<8>{"AMZN    "},
+    l01q::map::FixedBytes<8>{"GOOG    "},
+    l01q::map::FixedBytes<8>{"TSLA    "},
+    l01q::map::FixedBytes<8>{"AMD     "},
 }};
 
 inline constexpr std::array<uint32_t, kNumInstruments> kBaseTicks = {{
@@ -370,7 +370,7 @@ inline constexpr std::array<uint32_t, kNumInstruments> kBaseTicks = {{
 }};
 
 struct SymbolTable {
-    l0::map::Map<l0::map::FixedBytes<8>, uint32_t, kMapCapacity> map{};
+    l01q::map::Map<l01q::map::FixedBytes<8>, uint32_t, kMapCapacity> map{};
 
     void init() noexcept {
         for (uint32_t i = 0; i < kNumInstruments; ++i) {
@@ -378,17 +378,17 @@ struct SymbolTable {
         }
     }
 
-    [[gnu::always_inline]] bool lookup(const l0::map::FixedBytes<8>& sym, uint32_t& out_idx) const noexcept {
+    [[gnu::always_inline]] bool lookup(const l01q::map::FixedBytes<8>& sym, uint32_t& out_idx) const noexcept {
         auto res = map.find(sym);
         out_idx = res.rec;
         return res.ok;
     }
 
-    /// Compute exact home slot index for visualization (matches l0::map::Map hash).
-    static std::size_t home_slot(const l0::map::FixedBytes<8>& sym) noexcept {
+    /// Compute exact home slot index for visualization (matches l01q::map::Map hash).
+    static std::size_t home_slot(const l01q::map::FixedBytes<8>& sym) noexcept {
         constexpr std::size_t mask = kMapCapacity - 1;
         constexpr unsigned shift = 64U - static_cast<unsigned>(std::countr_zero(kMapCapacity));
-        return static_cast<std::size_t>(l0::map::detail::hash_key(sym) >> shift) & mask;
+        return static_cast<std::size_t>(l01q::map::detail::hash_key(sym) >> shift) & mask;
     }
 };
 
@@ -517,11 +517,11 @@ struct FlatOrderBook {
 [[gnu::always_inline]] inline std::size_t encode_fix_new_order(
     std::span<uint8_t> dst,
     uint64_t cl_ord_id,
-    const l0::map::FixedBytes<8>& sym,
+    const l01q::map::FixedBytes<8>& sym,
     uint8_t side_char, // '1' = Buy, '2' = Sell
     uint32_t qty,
     uint32_t price_ticks) noexcept {
-    l0::bytes::Writer w(dst);
+    l01q::bytes::Writer w(dst);
     w.emit_lit("8=FIX.4.2\x01""35=D\x01""11=");
     w.emit_u64(cl_ord_id);
     w.emit_lit("\x01""55=");

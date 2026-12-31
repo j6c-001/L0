@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>L0 Fractal Explorer — Live WebAssembly Demo</title>
+<title>L01Q Fractal Explorer — Live WebAssembly Demo</title>
 <style>
   :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
   * { box-sizing:border-box; }
@@ -42,8 +42,8 @@
 <body>
 <div class="app">
   <nav>
-    <span class="brand">L0 WASM</span>
-    <a href="../">L0 Studio</a>
+    <span class="brand">L01Q WASM</span>
+    <a href="../">L01Q Studio</a>
     <a href="../benchmarks/">Benchmarks</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
     <a href="../game_of_life/">Game of Life</a>
@@ -61,7 +61,7 @@
     <button id="btnReset">Reset View</button>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
-    <button id="btnEdit">Live Edit .l0</button>
+    <button id="btnEdit">Live Edit .l01q</button>
   </div>
   <div id="stage" class="stage">
     <div id="wrap" class="canvas-wrap">
@@ -70,8 +70,8 @@
     </div>
     <div class="editor-pane">
       <div class="ed-bar">
-        <button id="edPalBtn">Edit Palette .l0</button>
-        <button id="edFracBtn">Edit Custom Fractal .l0</button>
+        <button id="edPalBtn">Edit Palette .l01q</button>
+        <button id="edFracBtn">Edit Custom Fractal .l01q</button>
       </div>
       <textarea id="ed" spellcheck="false"></textarea>
     </div>
@@ -81,7 +81,7 @@
 <script src="fractal_viz.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const builtins = ['L0 Mandelbrot','L0 Julia','L0 Burning Ship','L0 Tricorn','L0 Multibrot z3','L0 Celtic'];
+const builtins = ['L01Q Mandelbrot','L01Q Julia','L01Q Burning Ship','L01Q Tricorn','L01Q Multibrot z3','L01Q Celtic'];
 let mod = null, customFracs = [], palettes = [];
 let cx = -0.55, cy = 0.0, viewH = 2.6, kr = -0.745, ki = 0.186;
 let progPass = 0, interacting = false, editTarget = 'pal';
@@ -260,7 +260,7 @@ function frame(now) {
   customFracs = ex.files.filter(f => f.path.startsWith('fractal_viz/fractals/'));
   palettes = ex.files.filter(f => f.path.startsWith('fractal_viz/palettes/'));
   $('fracSel').innerHTML = builtins.map(b => `<option>${b}</option>`).join('') +
-    customFracs.map(f => `<option>Live .l0: ${f.path.split('/').pop()}</option>`).join('');
+    customFracs.map(f => `<option>Live .l01q: ${f.path.split('/').pop()}</option>`).join('');
   $('palSel').innerHTML = palettes.map(p => `<option>${p.path.split('/').pop()}</option>`).join('');
   if (palettes.length) {
     $('ed').value = palettes[0].source;

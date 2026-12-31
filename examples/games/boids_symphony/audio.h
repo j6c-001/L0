@@ -13,7 +13,7 @@
 
 namespace boids {
 
-/// Zero-dependency real-time stereo audio player + lock-free sample tap for L0 DSP analysis.
+/// Zero-dependency real-time stereo audio player + lock-free sample tap for L01Q DSP analysis.
 /// Plays either a user-supplied audio file (decoded via ffmpeg) or a built-in 128 BPM
 /// procedural synthwave track, streaming raw float32le stereo to `paplay` (PulseAudio/PipeWire).
 class AudioEngine {
@@ -38,7 +38,7 @@ public:
     void set_muted(bool m) noexcept { muted_.store(m, std::memory_order_relaxed); }
     bool is_muted() const noexcept { return muted_.load(std::memory_order_relaxed); }
 
-    /// Copy the latest `kWindowSize` mono samples for L0 8-band spectrum analysis.
+    /// Copy the latest `kWindowSize` mono samples for L01Q 8-band spectrum analysis.
     void copy_window(float* dst) const noexcept {
         const uint32_t w = write_pos_.load(std::memory_order_acquire);
         for (int i = 0; i < kWindowSize; ++i) {

@@ -1,14 +1,14 @@
 #pragma once
-// L0 consteval-compiled 4-wide AVX2 SimdF64 fractal kernels (4 iterations unrolled per call).
+// L01Q consteval-compiled 4-wide AVX2 SimdF64 fractal kernels (4 iterations unrolled per call).
 // Each kernel advances 4 complex pixels simultaneously with branchless lane freezing
 // (escaped lanes freeze their z, iter, and orbit-trap distance for smooth continuous coloring).
 
-#include <l0/l0.h>
+#include <l01q/l01q.h>
 
 namespace fractal {
 
 // 1. Classic Mandelbrot: z = z^2 + c
-inline constexpr auto kMandelbrot4 = l0::compile<R"(
+inline constexpr auto kMandelbrot4 = l01q::compile<R"(
 fn mandelbrot4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;
@@ -44,7 +44,7 @@ fn mandelbrot4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
 )">();
 
 // 2. Interactive Julia Set: z = z^2 + k (morph kr, ki live with Right-Drag or sliders!)
-inline constexpr auto kJulia4 = l0::compile<R"(
+inline constexpr auto kJulia4 = l01q::compile<R"(
 fn julia4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;
@@ -79,7 +79,7 @@ fn julia4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
 )">();
 
 // 3. Burning Ship: z = (|Re(z)| + i|Im(z)|)^2 + c
-inline constexpr auto kBurningShip4 = l0::compile<R"(
+inline constexpr auto kBurningShip4 = l01q::compile<R"(
 fn burning_ship4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;
@@ -119,7 +119,7 @@ fn burning_ship4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
 )">();
 
 // 4. Tricorn (Mandelbar): z = conj(z)^2 + c
-inline constexpr auto kTricorn4 = l0::compile<R"(
+inline constexpr auto kTricorn4 = l01q::compile<R"(
 fn tricorn4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;
@@ -155,7 +155,7 @@ fn tricorn4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
 )">();
 
 // 5. Multibrot Cubic: z = z^3 + c
-inline constexpr auto kMultibrot3_4 = l0::compile<R"(
+inline constexpr auto kMultibrot3_4 = l01q::compile<R"(
 fn multibrot3_4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;
@@ -195,7 +195,7 @@ fn multibrot3_4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
 )">();
 
 // 6. Celtic Fractal: z = |Re(z^2)| + i * Im(z^2) + c
-inline constexpr auto kCeltic4 = l0::compile<R"(
+inline constexpr auto kCeltic4 = l01q::compile<R"(
 fn celtic4(p: in_rec, kr: f64, ki: f64, out: out_rec) -> u64 {
     let bail = 256.0;
     let zr0 = p.zr; let zi0 = p.zi; let it0 = p.it; let tr0 = p.trap;

@@ -29,35 +29,35 @@ std::string g_registry_json;
 std::string g_last_result_json;
 std::string g_inspect_json;
 std::string g_roofline_json;
-l0bench::RooflineMetrics g_roofline{};
+l01qbench::RooflineMetrics g_roofline{};
 bool g_roofline_ready = false;
 
 template <typename Prog>
 void fill_ir_cpp(const Prog& prog, std::string& ir_out, std::string& cpp_out) {
     std::ostringstream ir_ss, cpp_ss;
-    l0::dump_ir(prog, ir_ss);
-    l0::emit_cpp(prog, &cpp_ss);
+    l01q::dump_ir(prog, ir_ss);
+    l01q::emit_cpp(prog, &cpp_ss);
     ir_out = ir_ss.str();
     cpp_out = cpp_ss.str();
 }
 
 void inspect_kernel(std::string_view id, std::string& ir_out, std::string& cpp_out) {
-    if (id == "isqrt_u64")             fill_ir_cpp(l0bench::kIsqrt, ir_out, cpp_out);
-    else if (id == "powmod_const")     fill_ir_cpp(l0bench::kPowmod, ir_out, cpp_out);
-    else if (id == "mat4_vec4")        fill_ir_cpp(l0bench::kMat4Vec4, ir_out, cpp_out);
-    else if (id == "collatz_sweep")    fill_ir_cpp(l0bench::kCollatz16, ir_out, cpp_out);
-    else if (id == "binary_gcd")       fill_ir_cpp(l0bench::kBinaryGcd16, ir_out, cpp_out);
-    else if (id == "sieve_3tier")      fill_ir_cpp(l0bench::kSieveMod30Pos, ir_out, cpp_out);
-    else if (id == "pascal_rodata")    fill_ir_cpp(l0bench::kPascalAdd, ir_out, cpp_out);
-    else if (id == "fee_risk_u64")     fill_ir_cpp(l0bench::kFeeRisk, ir_out, cpp_out);
-    else if (id == "black_scholes")    fill_ir_cpp(l0bench::kBlackScholes, ir_out, cpp_out);
-    else if (id == "lut2d_bicubic")    fill_ir_cpp(l0bench::kBicubic2D, ir_out, cpp_out);
-    else if (id == "sdf_raymarch")     fill_ir_cpp(l0bench::kSdfRaymarch, ir_out, cpp_out);
-    else if (id == "audio_waveshaper") fill_ir_cpp(l0bench::kWaveshaper, ir_out, cpp_out);
-    else if (id == "wire_risk_map")    fill_ir_cpp(l0bench::kPretradeRisk, ir_out, cpp_out);
+    if (id == "isqrt_u64")             fill_ir_cpp(l01qbench::kIsqrt, ir_out, cpp_out);
+    else if (id == "powmod_const")     fill_ir_cpp(l01qbench::kPowmod, ir_out, cpp_out);
+    else if (id == "mat4_vec4")        fill_ir_cpp(l01qbench::kMat4Vec4, ir_out, cpp_out);
+    else if (id == "collatz_sweep")    fill_ir_cpp(l01qbench::kCollatz16, ir_out, cpp_out);
+    else if (id == "binary_gcd")       fill_ir_cpp(l01qbench::kBinaryGcd16, ir_out, cpp_out);
+    else if (id == "sieve_3tier")      fill_ir_cpp(l01qbench::kSieveMod30Pos, ir_out, cpp_out);
+    else if (id == "pascal_rodata")    fill_ir_cpp(l01qbench::kPascalAdd, ir_out, cpp_out);
+    else if (id == "fee_risk_u64")     fill_ir_cpp(l01qbench::kFeeRisk, ir_out, cpp_out);
+    else if (id == "black_scholes")    fill_ir_cpp(l01qbench::kBlackScholes, ir_out, cpp_out);
+    else if (id == "lut2d_bicubic")    fill_ir_cpp(l01qbench::kBicubic2D, ir_out, cpp_out);
+    else if (id == "sdf_raymarch")     fill_ir_cpp(l01qbench::kSdfRaymarch, ir_out, cpp_out);
+    else if (id == "audio_waveshaper") fill_ir_cpp(l01qbench::kWaveshaper, ir_out, cpp_out);
+    else if (id == "wire_risk_map")    fill_ir_cpp(l01qbench::kPretradeRisk, ir_out, cpp_out);
     else {
-        ir_out = "// Header-only C++23 lock-free primitive (include/l0/ring.h) — no L0 DSL IR.";
-        cpp_out = "// Header-only C++23 lock-free primitive (include/l0/ring.h) — already native C++23.";
+        ir_out = "// Header-only C++23 lock-free primitive (include/l01q/ring.h) — no L01Q DSL IR.";
+        cpp_out = "// Header-only C++23 lock-free primitive (include/l01q/ring.h) — already native C++23.";
     }
 }
 
@@ -67,13 +67,13 @@ extern "C" {
 
 EMSCRIPTEN_KEEPALIVE
 int bench_count() {
-    return static_cast<int>(l0bench::registry().size());
+    return static_cast<int>(l01qbench::registry().size());
 }
 
 EMSCRIPTEN_KEEPALIVE
 const char* bench_registry_json() {
     if (!g_registry_json.empty()) return g_registry_json.c_str();
-    const auto& reg = l0bench::registry();
+    const auto& reg = l01qbench::registry();
     std::ostringstream os;
     os << "[";
     for (std::size_t i = 0; i < reg.size(); ++i) {
@@ -87,9 +87,9 @@ const char* bench_registry_json() {
            << "\"cat_label\":\"" << json_escape(m.cat_label) << "\","
            << "\"unit\":\"" << json_escape(m.unit) << "\","
            << "\"baseline_label\":\"" << json_escape(m.baseline_label) << "\","
-           << "\"l0_label\":\"" << json_escape(m.l0_label) << "\","
+           << "\"l01q_label\":\"" << json_escape(m.l01q_label) << "\","
            << "\"description\":\"" << json_escape(m.description) << "\","
-           << "\"l0_source\":\"" << json_escape(m.l0_source) << "\","
+           << "\"l01q_source\":\"" << json_escape(m.l01q_source) << "\","
            << "\"cpp_source\":\"" << json_escape(m.cpp_source) << "\","
            << "\"wasm_supported\":" << (m.wasm_supported ? "true" : "false") << ","
            << "\"audit\":{"
@@ -111,7 +111,7 @@ const char* bench_registry_json() {
 EMSCRIPTEN_KEEPALIVE
 const char* bench_roofline_json() {
     if (!g_roofline_ready) {
-        g_roofline = l0bench::measure_roofline();
+        g_roofline = l01qbench::measure_roofline();
         g_roofline_ready = true;
     }
     std::ostringstream os;
@@ -124,17 +124,17 @@ const char* bench_roofline_json() {
 
 EMSCRIPTEN_KEEPALIVE
 const char* bench_run_json(int index, double scale) {
-    const auto& reg = l0bench::registry();
+    const auto& reg = l01qbench::registry();
     if (index < 0 || static_cast<std::size_t>(index) >= reg.size()) {
         g_last_result_json = "{\"error\":\"index out of range\"}";
         return g_last_result_json.c_str();
     }
     if (!g_roofline_ready) {
-        g_roofline = l0bench::measure_roofline();
+        g_roofline = l01qbench::measure_roofline();
         g_roofline_ready = true;
     }
     const auto& m = reg[static_cast<std::size_t>(index)];
-    auto r = l0bench::run_benchmark(m.id, scale, false, &g_roofline);
+    auto r = l01qbench::run_benchmark(m.id, scale, false, &g_roofline);
     std::ostringstream os;
     os << std::fixed << std::setprecision(3)
        << "{"
@@ -142,9 +142,9 @@ const char* bench_run_json(int index, double scale) {
        << "\"ran\":" << (r.ran ? "true" : "false") << ","
        << "\"verified\":" << (r.verified ? "true" : "false") << ","
        << "\"baseline_mops\":" << r.baseline_mops << ","
-       << "\"l0_mops\":" << r.l0_mops << ","
+       << "\"l01q_mops\":" << r.l01q_mops << ","
        << "\"baseline_ns\":" << r.baseline_ns << ","
-       << "\"l0_ns\":" << r.l0_ns << ","
+       << "\"l01q_ns\":" << r.l01q_ns << ","
        << "\"speedup\":" << r.speedup << ","
        << "\"has_std\":" << (r.has_std ? "true" : "false") << ","
        << "\"std_label\":\"" << json_escape(r.std_label) << "\","
@@ -161,7 +161,7 @@ const char* bench_run_json(int index, double scale) {
 
 EMSCRIPTEN_KEEPALIVE
 const char* bench_inspect_json(int index) {
-    const auto& reg = l0bench::registry();
+    const auto& reg = l01qbench::registry();
     if (index < 0 || static_cast<std::size_t>(index) >= reg.size()) {
         g_inspect_json = "{\"error\":\"index out of range\"}";
         return g_inspect_json.c_str();

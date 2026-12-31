@@ -1,0 +1,18 @@
+// ============================================================================
+// 05_orbit_gemstone.l01q — Orbit-Trap Dominated Stained-Glass Shading
+// ============================================================================
+// Colors primarily by `trap` (how close each pixel's orbit came to the axes),
+// turning the fractal into luminous emerald, ruby, and sapphire stained glass!
+// ============================================================================
+fn color(t: f64, trap: f64, anim_t: f64, time: f64) -> (f64, f64, f64) {
+    // Sharp glowing filaments wherever trap is near 0!
+    // TRY: Change `10.0` to `3.0` for softer, broader velvet petals.
+    let vein = fast_exp(-trap * 10.0);
+    let body = 0.5 + 0.5 * fast_cos(trap * 12.566 + t * 6.2831853);
+
+    let r = clamp(0.12 + body * 0.65 + vein * 0.85 + anim_t * 0.0 + time * 0.0, 0.0, 1.0);
+    let g = clamp(0.08 + (1.0 - body) * 0.60 + vein * 0.90, 0.0, 1.0);
+    let b = clamp(0.28 + body * 0.62 + vein * 0.95, 0.0, 1.0);
+
+    return (r, g, b);
+}

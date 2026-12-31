@@ -1,0 +1,47 @@
+// ============================================================================
+// 07_dna_helix.l01q — Twisting Double-Helix Spectrum Ladder
+// ============================================================================
+// Each of the 64 bands draws a glowing "base-pair" rung connecting two
+// counter-rotating sine strands (`strand_a` and `strand_b`).
+// As the helix twists over time, the rungs flip smoothly in 3D perspective
+// and flare in length & brightness with the audio spectrum!
+//
+// OUTPUTS: (x0, y0, x1, y1, thick, r, g, b)
+// ============================================================================
+fn viz(u: f64, mag: f64, flux: f64, peak: f64, bass: f64, time: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+
+    // Horizontal position along the DNA spine.
+    let x = -1.42 + u * 2.84;
+
+    // Twist angle along the strand: `u * 12.566` = 2 full helical twists across the screen.
+    // TRY: Change 12.566 to 6.283 (1 twist) or 25.132 (4 tight twists).
+    // TRY: Change `time * 2.2` to adjust how fast the helix rotates.
+    let twist = u * 12.566 - time * 2.2;
+
+    // Helix vertical radius pulses with bass and each band's energy.
+    let amp = clamp(0.24 + bass * 0.20 + mag * 0.34 + flux * 0.22, 0.12, 0.88);
+
+    // Two opposing strands (180 degrees out of phase: +sin vs -sin).
+    let y0 =  fast_sin(twist) * amp;
+    let y1 = -fast_sin(twist) * amp;
+
+    // Fake 3D depth cue: `cos(twist)` tells us whether a rung is facing us or edge-on.
+    let depth = 0.5 + 0.5 * fast_cos(twist);
+
+    // Slight horizontal perspective shift makes the twist feel genuinely 3D!
+    // TRY: Set `lean = 0.0` for flat vertical rungs.
+    let lean = 0.04 * fast_cos(twist);
+    let x0 = x - lean;
+    let x1 = x + lean;
+
+    // Closer rungs look thicker; edge-on rungs look thinner.
+    let thick = 0.008 + depth * 0.012 + flux * 0.014;
+
+    // Bioluminescent teal & violet base-pairs that flash white-gold on beat hits.
+    let r = clamp(0.20 + (1.0 - depth) * 0.75 + flux * 0.55, 0.0, 1.0);
+    let g = clamp(0.30 + depth * 0.70 + mag * 0.25, 0.0, 1.0);
+    let b = clamp(0.85 + peak * 0.20, 0.0, 1.0);
+
+    return (x0, y0, x1, y1, thick, r, g, b);
+}

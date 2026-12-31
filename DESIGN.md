@@ -1,9 +1,9 @@
-# L0 — Design Vision & Notes
+# L01Q — Design Vision & Notes
 
 ## Motivation
-The broader idea is to explore whether different languages are easier to optimize under the hood. After using Forth on #10, **L0** is a tiny `consteval` language embedded inside C++23 with lessons learned from low-level performance work baked directly into the language design.
+The broader idea is to explore whether different languages are easier to optimize under the hood. After using Forth on #10, **L01Q** is a tiny `consteval` language embedded inside C++23 with lessons learned from low-level performance work baked directly into the language design.
 
-C++ makes it way too easy to hang yourself — L0 removes the footguns by construction while compiling straight down to tight, predictable machine code.
+C++ makes it way too easy to hang yourself — L01Q removes the footguns by construction while compiling straight down to tight, predictable machine code.
 
 ## Core Design Pillars
 
@@ -32,32 +32,32 @@ C++ makes it way too easy to hang yourself — L0 removes the footguns by constr
 
 ## Optional Modules
 
-### Module: `l0::LockFree`
+### Module: `l01q::LockFree`
 - **Types**: `spsc_rx`, `spsc_tx`, `seqlock_rx`, `seqlock_tx` (64B-padded, cached shadow indices, acquire/release managed automatically).
 - **Ops**: `let ok, v = rx.try_pop()`, `tx.stage(v)`, `tx.stage_if(c, v)`, `tx.commit()`, `rx.commit()`, `sq.read()`, `sq.write(v)`.
 - **Static Check**: Every `spsc_tx`/`spsc_rx` used in a kernel must call `commit()` or compilation fails.
 
-### Module: `l0::Map`
+### Module: `l01q::Map`
 - **Types**: `map<K, Rec>` (64B-aligned flat open-addressing table; Fibonacci hash for ints, hardware CRC32 for fixed bytes).
 - **Ops**: `let ok, r = m.find(k)` (branchless-safe: on miss, `r` binds to a zero page so `r.field` never traps).
 
-### Module: `l0::Bits`
+### Module: `l01q::Bits`
 - **Def**: `bitfield Name : u32|u64 { field: width_bits ... }` (compile-time width overflow check; lowers to shift/mask or x86 BMI `bextr`).
 - **Ops**: `bf.field` (read), `bf.field = val` (masked write).
 
-### Module: `l0::Quant`
+### Module: `l01q::Quant`
 - **Types**: `simd_rng` (lane-independent jumped `xoshiro256++` streams).
 - **Ops**: `rng.next_norm()`, `fast_exp(x)`, `fast_log(x)`, `fast_sqrt(x)` (Estrin FMA polynomials, SIMD-widened automatically).
 
-### Module: `l0::Cal`
+### Module: `l01q::Cal`
 - **Types**: `calendar` (1-bit/day holiday bitset, ~4.5KB/century, L1d-resident), `date` (serial `u32` days since 1970-01-01).
 - **Ops**: `cal.is_biz(d)`, `cal.biz_days(d1, d2)` (O(1) prefix-sum + `popcnt`), `cal.next_biz(d)` (`tzcnt`), `cal.mod_following(d)`, `dcf_act360(d1, d2)`.
 
-### Module: `l0::Bytes`
+### Module: `l01q::Bytes`
 - **Types**: `writer(mut_view, offset, csum = init)` (fuses running byte sum into writes).
 - **Ops**: `w.copy_fixed(src, off, len)`, `w.emit_lit("...")`, `w.emit_u8(x)`, `w.emit_u64(x)`, `w.emit_u64_padded<N>(x)`, `find_byte(v, pos, byte)`.
 
-### Module: `l0::Thread`
+### Module: `l01q::Thread`
 - **Streaming**: `chan c: spsc<T, N> | seqlock<T>`, `stage name on core(N) spin { run kernel(...) }` (compile-time single-writer check, core pinning, auto `_mm_pause()`).
 - **Batch**: `parallel(cores = N) for i in 0..end reduce(+: acc) { ... }` (pre-pinned worker team, zero mutexes, cache-line-isolated accumulators).
 
@@ -65,5 +65,5 @@ C++ makes it way too easy to hang yourself — L0 removes the footguns by constr
 
 | Header | Purpose | Key APIs |
 | --- | --- | --- |
-| `debug.h` (`l0_debug.h`) | Line/col stepping, time-travel snapshots, C++ eject button | `l0::trace(k, args...)`, `l0::record_trace(k, args...)`, `l0::dump_ir(k)`, `l0::emit_cpp(k)` |
-| `bench.h` (`l0_bench.h`) | Compile-time audits, serialized RDTSC, interleaved A/B, PMU | `static_assert(l0::audit(k).branches == 0)`, `l0::bench(...)`, `l0::compare(...)`, `l0::PmuCounters` |
+| `debug.h` (`l01q_debug.h`) | Line/col stepping, time-travel snapshots, C++ eject button | `l01q::trace(k, args...)`, `l01q::record_trace(k, args...)`, `l01q::dump_ir(k)`, `l01q::emit_cpp(k)` |
+| `bench.h` (`l01q_bench.h`) | Compile-time audits, serialized RDTSC, interleaved A/B, PMU | `static_assert(l01q::audit(k).branches == 0)`, `l01q::bench(...)`, `l01q::compare(...)`, `l01q::PmuCounters` |

@@ -1,6 +1,6 @@
-// Native High-Throughput Benchmark: L0 64-Cell SWAR Bitboard vs Naive Scalar Game of Life
+// Native High-Throughput Benchmark: L01Q 64-Cell SWAR Bitboard vs Naive Scalar Game of Life
 #include "life_core.h"
-#include <l0/bench.h>
+#include <l01q/bench.h>
 
 #include <chrono>
 #include <cstdint>
@@ -34,10 +34,10 @@ void step_naive(const std::vector<uint8_t>& cur, std::vector<uint8_t>& nxt) noex
 
 int main() {
     std::cout << "====================================================================\n";
-    std::cout << "  L0 64-Cell SWAR Bitboard Game of Life (" << kW << "x" << kH << " = " << kCells << " cells)\n";
-    std::cout << "  Audit kConway64: branches=" << l0::audit(life::kConway64).branches
-              << " idivs=" << l0::audit(life::kConway64).idivs
-              << " instrs=" << l0::audit(life::kConway64).instrs << "\n";
+    std::cout << "  L01Q 64-Cell SWAR Bitboard Game of Life (" << kW << "x" << kH << " = " << kCells << " cells)\n";
+    std::cout << "  Audit kConway64: branches=" << l01q::audit(life::kConway64).branches
+              << " idivs=" << l01q::audit(life::kConway64).idivs
+              << " instrs=" << l01q::audit(life::kConway64).instrs << "\n";
     std::cout << "====================================================================\n";
 
     life::BitGrid<kW, kH> grid;
@@ -65,12 +65,12 @@ int main() {
     }
     std::cout << "[OK] 10-generation bit-exact match against naive scalar reference!\n\n";
 
-    // Benchmark L0 64-bit SWAR
+    // Benchmark L01Q 64-bit SWAR
     const auto t0 = std::chrono::steady_clock::now();
     for (int g = 0; g < kGens; ++g) grid.step_l0_swar<life::kConway64>();
     const auto t1 = std::chrono::steady_clock::now();
-    const double l0_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    const double l0_bcells = (static_cast<double>(kCells) * kGens) / (l0_ms * 1e6);
+    const double l01q_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double l01q_bcells = (static_cast<double>(kCells) * kGens) / (l01q_ms * 1e6);
 
     // Benchmark Naive scalar (fewer gens since it's much slower)
     constexpr int kNaiveGens = 200;
@@ -80,11 +80,11 @@ int main() {
     const double nv_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
     const double nv_bcells = (static_cast<double>(kCells) * kNaiveGens) / (nv_ms * 1e6);
 
-    std::printf("  L0 64-bit SWAR (0 br) : %6.3f ms/gen | %6.2f Bcells/sec (%6.0f Mcells/sec)\n",
-                l0_ms / kGens, l0_bcells, l0_bcells * 1000.0);
+    std::printf("  L01Q 64-bit SWAR (0 br) : %6.3f ms/gen | %6.2f Bcells/sec (%6.0f Mcells/sec)\n",
+                l01q_ms / kGens, l01q_bcells, l01q_bcells * 1000.0);
     std::printf("  Naive Scalar C++      : %6.3f ms/gen | %6.2f Bcells/sec (%6.0f Mcells/sec)\n",
                 nv_ms / kNaiveGens, nv_bcells, nv_bcells * 1000.0);
-    std::printf("  Speedup               : %6.1fx faster!\n", l0_bcells / nv_bcells);
+    std::printf("  Speedup               : %6.1fx faster!\n", l01q_bcells / nv_bcells);
     std::printf("  Live cells after %d gens: %llu\n", kGens, (unsigned long long)grid.popcount());
     return 0;
 }

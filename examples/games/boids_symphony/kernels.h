@@ -1,7 +1,7 @@
 #pragma once
 
-#include <l0/l0.h>
-#include <l0/batch.h>
+#include <l01q/l01q.h>
+#include <l01q/batch.h>
 
 #include <cmath>
 #include <cstdint>
@@ -9,12 +9,12 @@
 namespace boids {
 
 // =============================================================================
-// 1. Consteval-Audited L0 Kernels (0 branches, 0 hardware idivs)
+// 1. Consteval-Audited L01Q Kernels (0 branches, 0 hardware idivs)
 // =============================================================================
 
 /// 8-wide AVX2 Goertzel step across all 8 audio frequency bands simultaneously!
 /// Computes: s = sample + coeff * s1 - s2 (all 8 bands in 1 AVX2 FMA step!).
-constexpr auto kAudioGoertzelStep = l0::compile<R"(
+constexpr auto kAudioGoertzelStep = l01q::compile<R"(
     fn goertzel_step(b: in_rec, sample: f64, out: out_rec) -> u64 {
         let s = sample + b.coeff * b.s1 - b.s2;
         out.s2 = b.s1;
@@ -25,7 +25,7 @@ constexpr auto kAudioGoertzelStep = l0::compile<R"(
 
 /// 8-wide AVX2 Goertzel final band energy magnitude:
 /// mag = fast_sqrt(max(s1*s1 + s2*s2 - coeff*s1*s2, 0.0)) * norm
-constexpr auto kAudioGoertzelMag = l0::compile<R"(
+constexpr auto kAudioGoertzelMag = l01q::compile<R"(
     fn goertzel_mag(b: in_rec, out: out_rec) -> u64 {
         let p = b.s1 * b.s1 + b.s2 * b.s2 - b.coeff * b.s1 * b.s2;
         out.mag = fast_sqrt(max(p, 0.0)) * b.norm;
@@ -39,7 +39,7 @@ constexpr auto kAudioGoertzelMag = l0::compile<R"(
 ///   - ADD mode (mode >= 0.5): accumulates transient hits + decays via fast_exp(-dt * decay)
 /// Then branchlessly routes that modulation to the species' chosen target parameter:
 ///   0=BLOOM, 1=SEP, 2=COH, 3=ALI, 4=SPD, 5=FEAR
-constexpr auto kSpeciesAudioMod = l0::compile<R"(
+constexpr auto kSpeciesAudioMod = l01q::compile<R"(
     fn species_audio_mod(s: in_rec, dt: f64, out: out_rec) -> u64 {
         // Compute ABS vs ADD-with-decay envelope branchlessly
         let dec = fast_exp(-dt * max(s.decay, 0.2));
@@ -71,7 +71,7 @@ constexpr auto kSpeciesAudioMod = l0::compile<R"(
 /// Calm steady-state: tight-ish aligned ribbons.
 /// On musical bursts (driven by `sens` + band energy): cohesion relaxes and separation
 /// + radial bloom surge so flocks dramatically spread apart, then smoothly regroup!
-constexpr auto kBoidNeighborAccum = l0::compile<R"(
+constexpr auto kBoidNeighborAccum = l01q::compile<R"(
     fn boid_neighbor(b: in_rec, out: out_rec) -> u64 {
         let valid = b.valid > 0.5;
         let dx = b.nx - b.x;
@@ -113,7 +113,7 @@ constexpr auto kBoidNeighborAccum = l0::compile<R"(
 
 /// 8-wide AVX2 3D Boids integration + multi-pattern 3D choreography (Figure-8 Lissajous,
 /// DNA Helix, Toroidal Donut Vortex, Twin-Lobe Butterfly, Constellations) + musical bloom!
-constexpr auto kBoidIntegrateBank = l0::compile<R"(
+constexpr auto kBoidIntegrateBank = l01q::compile<R"(
     fn boid_integrate(b: in_rec, dt: f64, time: f64, sens: f64, mid: f64, beat: f64, out: out_rec) -> u64 {
         let band  = clamp(b.band_e * sens, 0.0, 2.5);
         let burst = clamp(b.burst_e * sens, 0.0, 2.5);
@@ -187,11 +187,11 @@ constexpr auto kBoidIntegrateBank = l0::compile<R"(
     }
 )">();
 
-static_assert(l0::audit(kAudioGoertzelStep).branches == 0 && l0::audit(kAudioGoertzelStep).idivs == 0);
-static_assert(l0::audit(kAudioGoertzelMag).branches == 0 && l0::audit(kAudioGoertzelMag).idivs == 0);
-static_assert(l0::audit(kSpeciesAudioMod).branches == 0 && l0::audit(kSpeciesAudioMod).idivs == 0);
-static_assert(l0::audit(kBoidNeighborAccum).branches == 0 && l0::audit(kBoidNeighborAccum).idivs == 0);
-static_assert(l0::audit(kBoidIntegrateBank).branches == 0 && l0::audit(kBoidIntegrateBank).idivs == 0);
+static_assert(l01q::audit(kAudioGoertzelStep).branches == 0 && l01q::audit(kAudioGoertzelStep).idivs == 0);
+static_assert(l01q::audit(kAudioGoertzelMag).branches == 0 && l01q::audit(kAudioGoertzelMag).idivs == 0);
+static_assert(l01q::audit(kSpeciesAudioMod).branches == 0 && l01q::audit(kSpeciesAudioMod).idivs == 0);
+static_assert(l01q::audit(kBoidNeighborAccum).branches == 0 && l01q::audit(kBoidNeighborAccum).idivs == 0);
+static_assert(l01q::audit(kBoidIntegrateBank).branches == 0 && l01q::audit(kBoidIntegrateBank).idivs == 0);
 
 // =============================================================================
 // 2. Scalar C++ Reference Implementations (for live B-key benchmark comparison!)

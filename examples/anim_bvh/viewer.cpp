@@ -28,8 +28,8 @@ std::filesystem::path find_asset(const char* argv0, const std::string& filename)
     const fs::path beside = bin_dir / "assets" / filename;
     if (fs::is_regular_file(beside, ec)) return beside;
 
-#ifdef L0_ANIM_SOURCE_ASSETS_DIR
-    const fs::path src = fs::path(L0_ANIM_SOURCE_ASSETS_DIR) / filename;
+#ifdef L01Q_ANIM_SOURCE_ASSETS_DIR
+    const fs::path src = fs::path(L01Q_ANIM_SOURCE_ASSETS_DIR) / filename;
     if (fs::is_regular_file(src, ec)) return src;
 #endif
     return filename;
@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1120, 760, "L0 BVH Animation Viewer", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1120, 760, "L01Q BVH Animation Viewer", nullptr, nullptr);
     if (!win) {
         std::cerr << "Failed to create GLFW window\n";
         glfwTerminate();
@@ -276,14 +276,14 @@ int main(int argc, char** argv) {
         s->cam_dist = std::clamp(s->cam_dist * (yoff > 0 ? 0.9f : 1.11f), 15.0f, 350.0f);
     });
 
-    std::cout << "L0 BVH Animation Viewer Controls:\n"
+    std::cout << "L01Q BVH Animation Viewer Controls:\n"
               << "  Space        : Play / Pause\n"
               << "  Left / Right : Scrub time\n"
               << "  Up / Down    : Blend Walk <-> Run (0.0 .. 1.0)\n"
               << "  1 / 2 / 3    : Snap blend to Walk / 50-50 / Run\n"
               << "  [ / ]        : Playback speed\n"
               << "  C            : Toggle root-XZ centering\n"
-              << "  G            : Toggle 1 character vs 5x5 crowd (25 chars via L0 AVX2 FK)\n"
+              << "  G            : Toggle 1 character vs 5x5 crowd (25 chars via L01Q AVX2 FK)\n"
               << "  Left-drag    : Orbit camera   |   Scroll: Zoom   |   R: Reset   |   Q/Esc: Quit\n";
 
     constexpr int kMaxChars = 25;
@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
 
         const int active_chars = st.crowd_mode ? kMaxChars : 1;
 
-        // Evaluate phase-synchronized pose(s) with L0 AVX2 f32 kernels
+        // Evaluate phase-synchronized pose(s) with L01Q AVX2 f32 kernels
         for (int c = 0; c < active_chars; ++c) {
             const float p = st.phase + (st.crowd_mode ? (0.13f * static_cast<float>(c)) : 0.0f);
             const float bw = st.crowd_mode
@@ -330,9 +330,9 @@ int main(int argc, char** argv) {
             const float p_run  = p + run_phase_offset;
             const float t_run  = (p_run - std::floor(p_run)) * run_dur;
 
-            anim::sample_pose_l0(walk_clip, t_walk, w_pose);
-            anim::sample_pose_l0(run_clip,  t_run,  r_pose);
-            anim::blend_poses_l0(w_pose, r_pose, bw, b_pose);
+            anim::sample_pose_l01q(walk_clip, t_walk, w_pose);
+            anim::sample_pose_l01q(run_clip,  t_run,  r_pose);
+            anim::blend_poses_l01q(w_pose, r_pose, bw, b_pose);
 
             for (int j = 0; j < walk_clip.joint_count; ++j) {
                 const std::size_t dst = static_cast<std::size_t>(j) * static_cast<std::size_t>(crowd_local.char_stride)
@@ -348,8 +348,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Run L0 AVX2 f32 Forward Kinematics across all active characters
-        anim::compute_fk_crowd_l0(crowd_local, walk_clip.parent, crowd_world);
+        // Run L01Q AVX2 f32 Forward Kinematics across all active characters
+        anim::compute_fk_crowd_l01q(crowd_local, walk_clip.parent, crowd_world);
 
         // Render
         int fb_w = 1, fb_h = 1;
@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
         }
 
         std::snprintf(title_buf, sizeof(title_buf),
-                      "L0 BVH Viewer | %s | phase=%.0f%% | speed=%.2fx | blend=%.0f%% (W:%s/R:%s) | %s",
+                      "L01Q BVH Viewer | %s | phase=%.0f%% | speed=%.2fx | blend=%.0f%% (W:%s/R:%s) | %s",
                       st.playing ? "PLAY" : "PAUSED",
                       st.phase * 100.0f, st.speed, st.blend_weight * 100.0f,
                       anim::playback_mode_name(walk_clip.mode),

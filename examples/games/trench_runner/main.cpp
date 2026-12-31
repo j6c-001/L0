@@ -14,7 +14,7 @@
 namespace {
 
 struct RunnerState {
-    bool use_l0 = true;
+    bool use_l01q = true;
     int res_preset = 1; // 0: 240x135, 1: 320x180, 2: 480x270
     int rw = 320, rh = 180;
 
@@ -93,13 +93,13 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1280, 720, "L0 CPU-Raymarched Trench Runner", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1280, 720, "L01Q CPU-Raymarched Trench Runner", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
     }
     glfwMakeContextCurrent(win);
-    glfwSwapInterval(0); // Uncapped FPS so you can directly see L0 AVX2 vs Scalar C++ raymarching FPS!
+    glfwSwapInterval(0); // Uncapped FPS so you can directly see L01Q AVX2 vs Scalar C++ raymarching FPS!
 
     RunnerState st;
     st.set_resolution(1);
@@ -114,7 +114,7 @@ int main() {
                 glfwSetWindowShouldClose(w, GLFW_TRUE);
                 break;
             case GLFW_KEY_B:
-                s->use_l0 = !s->use_l0;
+                s->use_l01q = !s->use_l01q;
                 break;
             case GLFW_KEY_SPACE:
                 s->fire_bolt();
@@ -136,12 +136,12 @@ int main() {
         }
     });
 
-    std::cout << "=== L0 CPU-Raymarched 3D Trench Runner ===\n"
-              << "  Kernel audit: " << l0::audit(trench::kRaymarchPixel).instrs
+    std::cout << "=== L01Q CPU-Raymarched 3D Trench Runner ===\n"
+              << "  Kernel audit: " << l01q::audit(trench::kRaymarchPixel).instrs
               << " straight-line insts, 0 branches, 0 idivs\n"
               << "  WASD / Arrows : Steer ship through neon canyon\n"
               << "  Space         : Fire glowing plasma bolt\n"
-              << "  B             : Toggle L0 AVX2 SimdF32 vs Scalar C++ live!\n"
+              << "  B             : Toggle L01Q AVX2 SimdF32 vs Scalar C++ live!\n"
               << "  1 / 2 / 3     : Resolution (240x135 / 320x180 / 480x270)\n"
               << "  R             : Reset   |   Q / Esc : Quit\n";
 
@@ -197,21 +197,21 @@ int main() {
             }
         }
 
-        // Timed CPU Raymarch pass: L0 AVX2 SimdF32 (8 pixels/instruction) vs Scalar C++
+        // Timed CPU Raymarch pass: L01Q AVX2 SimdF32 (8 pixels/instruction) vs Scalar C++
         const int npix = st.rw * st.rh;
         const float bolt_on = st.bolt_active ? 1.0f : 0.0f;
         const double rm_t0 = glfwGetTime();
-        if (st.use_l0) {
-            l0::run_soa<l0::SimdF32>(
+        if (st.use_l01q) {
+            l01q::run_soa<l01q::SimdF32>(
                 trench::kRaymarchPixel, npix,
-                l0::soa_fields(
-                    l0::soa_in<"dx">(st.rdx.data()),
-                    l0::soa_in<"dy">(st.rdy.data()),
-                    l0::soa_in<"dz">(st.rdz.data())),
-                l0::soa_fields(
-                    l0::soa_out<"r">(st.out_r.data()),
-                    l0::soa_out<"g">(st.out_g.data()),
-                    l0::soa_out<"b">(st.out_b.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"dx">(st.rdx.data()),
+                    l01q::soa_in<"dy">(st.rdy.data()),
+                    l01q::soa_in<"dz">(st.rdz.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"r">(st.out_r.data()),
+                    l01q::soa_out<"g">(st.out_g.data()),
+                    l01q::soa_out<"b">(st.out_b.data())),
                 st.ship_x, st.ship_y, st.ship_z,
                 st.bx, st.by, st.bz, bolt_on);
         } else {
@@ -283,8 +283,8 @@ int main() {
             fps_accum = 0.0;
             fps_frames = 0;
             std::snprintf(title_buf, sizeof(title_buf),
-                          "L0 CPU Trench Runner | [%s] | raymarch=%.2f ms (%dx%d) | %.0f FPS | dist=%.0fm | [B] toggle",
-                          st.use_l0 ? "L0 AVX2 f32" : "SCALAR C++",
+                          "L01Q CPU Trench Runner | [%s] | raymarch=%.2f ms (%dx%d) | %.0f FPS | dist=%.0fm | [B] toggle",
+                          st.use_l01q ? "L01Q AVX2 f32" : "SCALAR C++",
                           smooth_rm_ms, st.rw, st.rh, display_fps, st.score);
             glfwSetWindowTitle(win, title_buf);
         }

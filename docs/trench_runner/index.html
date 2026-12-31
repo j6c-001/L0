@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>L0 Trench Runner — 3D CPU SDF Raymarcher (WASM)</title>
+<title>L01Q Trench Runner — 3D CPU SDF Raymarcher (WASM)</title>
 <style>
   :root { --bg:#080b12; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; }
   * { box-sizing:border-box; }
@@ -41,8 +41,8 @@
 <body>
 <div class="app">
   <nav>
-    <span class="brand">L0 WASM</span>
-    <a href="../">L0 Studio</a>
+    <span class="brand">L01Q WASM</span>
+    <a href="../">L01Q Studio</a>
     <a href="../benchmarks/">Benchmarks</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
     <a href="../game_of_life/">Game of Life</a>
@@ -164,7 +164,7 @@ function frame(now) {
   const dead = mod.ccall('trench_dead', 'number', [], []);
   $('hud').textContent = isTouch
     ? `DIST: ${dist.toFixed(0)}m  |  SPD: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS`
-    : `DIST: ${dist.toFixed(0)}m  |  SPEED: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS (L0 18-step SDF)  |  WASD/Arrows: Fly · Space: Plasma · R: Reset`;
+    : `DIST: ${dist.toFixed(0)}m  |  SPEED: ${spd.toFixed(1)}  |  ${fps.toFixed(0)} FPS (L01Q 18-step SDF)  |  WASD/Arrows: Fly · Space: Plasma · R: Reset`;
   if (dead) {
     $('finalScore').textContent = `Distance: ${dist.toFixed(0)} m`;
     $('over').classList.add('show');

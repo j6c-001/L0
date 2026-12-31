@@ -1,7 +1,7 @@
 #pragma once
 
-#include <l0/l0.h>
-#include <l0/batch.h>
+#include <l01q/l01q.h>
+#include <l01q/batch.h>
 
 #include <cmath>
 #include <cstdint>
@@ -9,12 +9,12 @@
 namespace siege {
 
 // =============================================================================
-// 1. Consteval-Audited L0 Game Kernels (0 branches, 0 hardware idivs)
+// 1. Consteval-Audited L01Q Game Kernels (0 branches, 0 hardware idivs)
 // =============================================================================
 
 /// 8-wide AVX2 parallel distance-field relaxation over the closed-world nav grid.
 /// Re-routes the entire arena immediately when any destructible barricade shatters!
-constexpr auto kNavRelax = l0::compile<R"(
+constexpr auto kNavRelax = l01q::compile<R"(
     fn nav_relax(c: in_rec, out: out_rec) -> u64 {
         let best_ns = min(c.dn, c.ds);
         let best_ew = min(c.de, c.dw);
@@ -26,7 +26,7 @@ constexpr auto kNavRelax = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 flow-field gradient vector (fx, fz) from relaxed distance field.
-constexpr auto kNavGradient = l0::compile<R"(
+constexpr auto kNavGradient = l01q::compile<R"(
     fn nav_grad(c: in_rec, out: out_rec) -> u64 {
         let gx = c.dw - c.de;
         let gz = c.dn - c.ds;
@@ -40,7 +40,7 @@ constexpr auto kNavGradient = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 NPC AI steering + archetype range/strafe + facing yaw + animation blend/phase.
-constexpr auto kNpcSteer = l0::compile<R"(
+constexpr auto kNpcSteer = l01q::compile<R"(
     fn npc_steer(n: in_rec, px: f64, pz: f64, dt: f64, time: f64, out: out_rec) -> u64 {
         let alive = n.hp > 0.0;
         let dx = px - n.x;
@@ -51,7 +51,7 @@ constexpr auto kNpcSteer = l0::compile<R"(
         let to_x  = dx * inv_d;
         let to_z  = dz * inv_d;
 
-        // If within preferred firing range and has LOS, strafe; otherwise follow L0 flow field
+        // If within preferred firing range and has LOS, strafe; otherwise follow L01Q flow field
         let in_range = (dist < n.pref_r) & (n.los > 0.5);
         let strafe_s = if fast_sin(time * 1.4 + n.seed) > 0.0 { 1.0 } else { -1.0 };
         let sx = -to_z * strafe_s * 0.55;
@@ -94,7 +94,7 @@ constexpr auto kNpcSteer = l0::compile<R"(
 /// 8-wide AVX2 analytical 2-Bone Arm IK (Shoulder -> Elbow -> Hand) using
 /// fast_acos, fast_sin, fast_cos, fast_sqrt, fast_rsqrt, and vec3/dot/cross!
 /// Points the aiming arm & weapon toward the 3D target (tx, ty, tz).
-constexpr auto kArmIK2Bone = l0::compile<R"(
+constexpr auto kArmIK2Bone = l01q::compile<R"(
     fn arm_ik_2bone(a: in_rec, out: out_rec) -> u64 {
         let s = vec3(a.sx, a.sy, a.sz);
         let t = vec3(a.tx, a.ty, a.tz);
@@ -148,7 +148,7 @@ constexpr auto kArmIK2Bone = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 3D ballistic projectile step.
-constexpr auto kBullet3DStep = l0::compile<R"(
+constexpr auto kBullet3DStep = l01q::compile<R"(
     fn bullet3d_step(b: in_rec, dt: f64, out: out_rec) -> u64 {
         let alive = b.life > 0.0;
         let nx = b.x + b.vx * dt;
@@ -164,7 +164,7 @@ constexpr auto kBullet3DStep = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 3D explosion & bone-shard particle physics (gravity, floor bounce, fast_exp drag).
-constexpr auto kParticle3DStep = l0::compile<R"(
+constexpr auto kParticle3DStep = l01q::compile<R"(
     fn particle3d_step(p: in_rec, dt: f64, out: out_rec) -> u64 {
         let alive = p.life > 0.0;
         let damp = fast_exp(-dt * 1.4);
@@ -195,12 +195,12 @@ constexpr auto kParticle3DStep = l0::compile<R"(
     }
 )">();
 
-static_assert(l0::audit(kNavRelax).branches == 0 && l0::audit(kNavRelax).idivs == 0);
-static_assert(l0::audit(kNavGradient).branches == 0 && l0::audit(kNavGradient).idivs == 0);
-static_assert(l0::audit(kNpcSteer).branches == 0 && l0::audit(kNpcSteer).idivs == 0);
-static_assert(l0::audit(kArmIK2Bone).branches == 0 && l0::audit(kArmIK2Bone).idivs == 0);
-static_assert(l0::audit(kBullet3DStep).branches == 0 && l0::audit(kBullet3DStep).idivs == 0);
-static_assert(l0::audit(kParticle3DStep).branches == 0 && l0::audit(kParticle3DStep).idivs == 0);
+static_assert(l01q::audit(kNavRelax).branches == 0 && l01q::audit(kNavRelax).idivs == 0);
+static_assert(l01q::audit(kNavGradient).branches == 0 && l01q::audit(kNavGradient).idivs == 0);
+static_assert(l01q::audit(kNpcSteer).branches == 0 && l01q::audit(kNpcSteer).idivs == 0);
+static_assert(l01q::audit(kArmIK2Bone).branches == 0 && l01q::audit(kArmIK2Bone).idivs == 0);
+static_assert(l01q::audit(kBullet3DStep).branches == 0 && l01q::audit(kBullet3DStep).idivs == 0);
+static_assert(l01q::audit(kParticle3DStep).branches == 0 && l01q::audit(kParticle3DStep).idivs == 0);
 
 // =============================================================================
 // 2. Scalar C++ Reference Implementations (for live B-key FPS comparison!)

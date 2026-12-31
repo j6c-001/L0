@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L0 Studio — Live Browser IDE &amp; C++ Generator (WebAssembly)</title>
+<title>L01Q Studio — Live Browser IDE &amp; C++ Generator (WebAssembly)</title>
 <style>
   :root {
     --bg: #0d1117; --panel: #131922; --panel2: #18202c; --border: #263142;
@@ -98,7 +98,7 @@
 <body class="m-editor">
 <div class="app">
   <header>
-    <span class="logo">L0 Studio</span>
+    <span class="logo">L01Q Studio</span>
     <span class="badge ok">WASM</span>
     <div class="nav-links">
       <a href="./" class="active">Studio</a>
@@ -109,13 +109,13 @@
       <a href="./fractal_viz/">Fractal Viz</a>
       <a href="./trench_runner/">Trench Runner</a>
       <a href="./horde_survivor/">Horde Survivor</a>
-      <a href="https://github.com/j6c-001/L0" target="_blank" rel="noopener">GitHub &#8599;</a>
+      <a href="https://github.com/j6c-001/L01Q" target="_blank" rel="noopener">GitHub &#8599;</a>
     </div>
     <span id="statusBadge" class="badge">Loading WASM...</span>
     <div class="spacer"></div>
-    <input id="filePick" type="file" accept=".l0,.txt" style="display:none">
-    <button id="btnOpen">Open .l0</button>
-    <button id="btnDlL0">Download .l0</button>
+    <input id="filePick" type="file" accept=".l01q,.txt" style="display:none">
+    <button id="btnOpen">Open .l01q</button>
+    <button id="btnDlL0">Download .l01q</button>
     <button id="btnShare" class="primary">Share Link</button>
   </header>
 
@@ -127,9 +127,9 @@
 
     <section class="pane pane-editor">
       <div class="pane-bar">
-        <span id="curPath" class="filepath">scratch.l0</span>
+        <span id="curPath" class="filepath">scratch.l01q</span>
         <div class="spacer"></div>
-        <span class="badge">Drop .l0 file to open</span>
+        <span class="badge">Drop .l01q file to open</span>
       </div>
       <div class="editor-wrap">
         <div id="gutter" class="gutter">1</div>
@@ -142,7 +142,7 @@
       <div class="pane-bar">
         <div class="tabs">
           <div class="tab active" data-tab="cpp">Generated C++</div>
-          <div class="tab" data-tab="ir">L0 IR</div>
+          <div class="tab" data-tab="ir">L01Q IR</div>
           <div class="tab" data-tab="audit">Audit</div>
           <div class="tab" data-tab="eval">Eval &amp; Plot</div>
         </div>
@@ -180,7 +180,7 @@
   </div>
 </div>
 
-<script src="l0_studio.js"></script>
+<script src="l01q_studio.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let wasmMod = null;
@@ -209,7 +209,7 @@ function updateGutter() {
 $('editor').addEventListener('scroll', () => { $('gutter').scrollTop = $('editor').scrollTop; });
 $('editor').addEventListener('input', () => {
   updateGutter();
-  try { localStorage.setItem('l0_studio_code', $('editor').value); } catch {}
+  try { localStorage.setItem('l01q_studio_code', $('editor').value); } catch {}
   scheduleCompile();
 });
 $('editor').addEventListener('keydown', e => {
@@ -222,7 +222,7 @@ $('editor').addEventListener('keydown', e => {
   }
 });
 
-// Drag & drop local .l0 files
+// Drag & drop local .l01q files
 document.body.addEventListener('dragover', e => e.preventDefault());
 document.body.addEventListener('drop', async e => {
   e.preventDefault();
@@ -244,7 +244,7 @@ function downloadText(filename, content) {
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-$('btnDlL0').onclick = () => downloadText((currentKey.split('/').pop() || 'kernel.l0').replace(/[^A-Za-z0-9_.-]/g, '_'), $('editor').value);
+$('btnDlL0').onclick = () => downloadText((currentKey.split('/').pop() || 'kernel.l01q').replace(/[^A-Za-z0-9_.-]/g, '_'), $('editor').value);
 $('btnDlCpp').onclick = () => downloadText((lastCompiled?.fn_name || 'kernel') + '.cpp', rawCpp);
 $('btnCopyCpp').onclick = () => {
   navigator.clipboard.writeText(rawCpp);
@@ -272,7 +272,7 @@ $('filter').addEventListener('input', renderTree);
 
 function groupLabel(path) {
   const p = path.replace(/^examples\//, '');
-  if (p === '00_l0_language_tour.l0' || p.startsWith('l0_repl/')) return 'Start Here & Basics';
+  if (p === '00_l0_language_tour.l01q' || p.startsWith('l01q_repl/')) return 'Start Here & Basics';
   if (p.startsWith('audio_viz/')) return 'Audio Visualizer';
   if (p.startsWith('fractal_viz/fractals/')) return 'Fractal Formulas';
   if (p.startsWith('fractal_viz/palettes/')) return 'Fractal Palettes';
@@ -299,7 +299,7 @@ function renderTree() {
     return a.localeCompare(b);
   });
 
-  html += `<div class="sec-title">.l0 Examples (${files.length})</div>`;
+  html += `<div class="sec-title">.l01q Examples (${files.length})</div>`;
   for (const g of sortedFileGroups) {
     const list = fileGroups.get(g);
     const key = 'f:' + g;
@@ -367,7 +367,7 @@ function scheduleCompile() {
 
 function compileNow() {
   if (!wasmMod) return;
-  const jsonStr = wasmMod.ccall('l0_compile', 'string', ['string'], [$('editor').value]);
+  const jsonStr = wasmMod.ccall('l01q_compile', 'string', ['string'], [$('editor').value]);
   const d = JSON.parse(jsonStr);
   if (!d.ok) {
     $('statusBadge').textContent = `ERR L${d.line}:${d.col}`;
@@ -435,7 +435,7 @@ function runEval() {
     plot_min: parseFloat($('plotMin').value) || 0,
     plot_max: parseFloat($('plotMax').value) || 1
   });
-  const d = JSON.parse(wasmMod.ccall('l0_eval', 'string', ['string'], [req]));
+  const d = JSON.parse(wasmMod.ccall('l01q_eval', 'string', ['string'], [req]));
   if (!d.ok) { $('evalResult').textContent = 'Eval error: ' + d.error; return; }
   const formatted = d.values.map(v => typeof v === 'number' ? Number(v.toPrecision(8)) : v).join(', ');
   $('evalResult').textContent = `=> (${formatted})${d.aborted ? '  [STEP LIMIT]' : ''}`;
@@ -471,7 +471,7 @@ function drawPlot(pts) {
 }
 
 (async () => {
-  const [mod, exResp] = await Promise.all([createL0Studio(), fetch('examples.json')]);
+  const [mod, exResp] = await Promise.all([createL01QStudio(), fetch('examples.json')]);
   wasmMod = mod;
   examples = await exResp.json();
   renderTree();
@@ -480,13 +480,13 @@ function drawPlot(pts) {
   if (location.hash.startsWith('#code=')) {
     try {
       const code = decodeURIComponent(escape(atob(location.hash.slice(6))));
-      loadSource('shared.l0', code);
+      loadSource('shared.l01q', code);
       return;
     } catch {}
   }
-  const saved = localStorage.getItem('l0_studio_code');
+  const saved = localStorage.getItem('l01q_studio_code');
   if (saved && saved.trim().length > 0) {
-    loadSource('scratch.l0', saved);
+    loadSource('scratch.l01q', saved);
   } else if (examples.files.length) {
     loadSource(examples.files[0].path, examples.files[0].source);
   }

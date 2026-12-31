@@ -1,7 +1,7 @@
 #pragma once
 
-#include <l0/l0.h>
-#include <l0/batch.h>
+#include <l01q/l01q.h>
+#include <l01q/batch.h>
 
 #include <cmath>
 #include <cstdint>
@@ -9,11 +9,11 @@
 namespace horde {
 
 // =============================================================================
-// Consteval-compiled L0 Simulation Kernels (strictly branchless, zero idiv)
+// Consteval-compiled L01Q Simulation Kernels (strictly branchless, zero idiv)
 // =============================================================================
 
 /// 8-wide AVX2 enemy steering + organic swirl + velocity damping + integration.
-constexpr auto kEnemySteer = l0::compile<R"(
+constexpr auto kEnemySteer = l01q::compile<R"(
     fn enemy_steer(e: in_rec, hx: f64, hy: f64, dt: f64, time: f64, out: out_rec) -> u64 {
         let alive = e.hp > 0.0;
         let dx = hx - e.x;
@@ -43,7 +43,7 @@ constexpr auto kEnemySteer = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 homing projectile steering using fast_atan2, fast_sin, fast_cos.
-constexpr auto kBulletStep = l0::compile<R"(
+constexpr auto kBulletStep = l01q::compile<R"(
     fn bullet_step(b: in_rec, dt: f64, out: out_rec) -> u64 {
         let alive = b.life > 0.0;
         let cur_ang = fast_atan2(b.vy, b.vx);
@@ -74,7 +74,7 @@ constexpr auto kBulletStep = l0::compile<R"(
 )">();
 
 /// 8-wide AVX2 particle physics with exponential drag + alpha fade (fast_exp).
-constexpr auto kParticleStep = l0::compile<R"(
+constexpr auto kParticleStep = l01q::compile<R"(
     fn particle_step(p: in_rec, dt: f64, out: out_rec) -> u64 {
         let alive = p.life > 0.0;
         let damp = fast_exp(-dt * 2.8);
@@ -93,9 +93,9 @@ constexpr auto kParticleStep = l0::compile<R"(
     }
 )">();
 
-static_assert(l0::audit(kEnemySteer).branches == 0 && l0::audit(kEnemySteer).idivs == 0);
-static_assert(l0::audit(kBulletStep).branches == 0 && l0::audit(kBulletStep).idivs == 0);
-static_assert(l0::audit(kParticleStep).branches == 0 && l0::audit(kParticleStep).idivs == 0);
+static_assert(l01q::audit(kEnemySteer).branches == 0 && l01q::audit(kEnemySteer).idivs == 0);
+static_assert(l01q::audit(kBulletStep).branches == 0 && l01q::audit(kBulletStep).idivs == 0);
+static_assert(l01q::audit(kParticleStep).branches == 0 && l01q::audit(kParticleStep).idivs == 0);
 
 // =============================================================================
 // Scalar C++ Reference Implementations (for live B-key FPS comparison!)

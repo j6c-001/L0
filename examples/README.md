@@ -1,20 +1,20 @@
-# L0 Examples & Games
+# L01Q Examples & Games
 
-Each directory under `examples/` is a standalone CMake project that consumes the `l0::l0` target.
+Each directory under `examples/` is a standalone CMake project that consumes the `l01q::l0` target.
 
 ## Included Projects
 
 | Project | Path | Description |
 | --- | --- | --- |
-| **Hello L0** | `examples/hello_l0/` | Minimal `consteval`-compiled branchless kernel example |
-| **Formal Throughput Benchmarks** | `examples/benchmarks/` | 14-workload comparison suite (Pure Math, Quant, SIMD/DSP, Systems) with interleaved AB/BA RDTSC, Linux PMU (`--pmu`), `--json`/`--markdown`/`--csv`, and [live WASM UI](https://j6c-001.github.io/L0/benchmarks/) |
-| **L0 REPL** | `examples/l0_repl/` | Interactive REPL with `:load`, `:examples`, `:ir`, `:audit`, `:trace`, `:cpp` + bundled `.l0` kernels |
+| **Hello L01Q** | `examples/hello_l01q/` | Minimal `consteval`-compiled branchless kernel example |
+| **Formal Throughput Benchmarks** | `examples/benchmarks/` | 14-workload comparison suite (Pure Math, Quant, SIMD/DSP, Systems) with interleaved AB/BA RDTSC, Linux PMU (`--pmu`), `--json`/`--markdown`/`--csv`, and [live WASM UI](https://j6c-001.github.io/L01Q/benchmarks/) |
+| **L01Q REPL** | `examples/l01q_repl/` | Interactive REPL with `:load`, `:examples`, `:ir`, `:audit`, `:trace`, `:cpp` + bundled `.l01q` kernels |
 | **BVH Skeletal Animation** | `examples/anim_bvh/` | BVH parser/cooker, smallest-three `u64` bitfield quaternion compression, 8-wide AVX2 `SimdF32` NLERP & Crowd FK + `anim_viewer` |
-| **Live Audio Visualizer** | `examples/audio_viz/` | 64-band L0 AVX2 Goertzel spectrum analyzer + 5 hot-reloadable `.l0` visualizer kernels (edit & save live!) |
-| **Horde Survivor** | `examples/games/horde_survivor/` | 24k–64k enemy arena with L0 AVX2 steering, homing bolts, particles, and live L0-vs-Scalar FPS toggle |
-| **CPU Trench Runner** | `examples/games/trench_runner/` | 18-step unrolled 3D SDF software raymarcher running 8 pixels/instruction in L0 AVX2 `SimdF32` |
-| **Skeleton Siege** | `examples/games/skeleton_siege/` | Closed 3D arena with L0 parallel nav-field re-routing, destructible barricades, 5 animation states, 2-bone Arm IK, 4 armed NPC archetypes, and exploding 3D skeletons |
-| **Boids Symphony** | `examples/games/boids_symphony/` | Up to 128k multi-core L0 AVX2 3D boids across 10 species with L0 8-band Goertzel audio DSP, per-species trajectories & audio modulation, autonomous flying camera, and Shift-toggled slider UI |
+| **Live Audio Visualizer** | `examples/audio_viz/` | 64-band L01Q AVX2 Goertzel spectrum analyzer + 5 hot-reloadable `.l01q` visualizer kernels (edit & save live!) |
+| **Horde Survivor** | `examples/games/horde_survivor/` | 24k–64k enemy arena with L01Q AVX2 steering, homing bolts, particles, and live L01Q-vs-Scalar FPS toggle |
+| **CPU Trench Runner** | `examples/games/trench_runner/` | 18-step unrolled 3D SDF software raymarcher running 8 pixels/instruction in L01Q AVX2 `SimdF32` |
+| **Skeleton Siege** | `examples/games/skeleton_siege/` | Closed 3D arena with L01Q parallel nav-field re-routing, destructible barricades, 5 animation states, 2-bone Arm IK, 4 armed NPC archetypes, and exploding 3D skeletons |
+| **Boids Symphony** | `examples/games/boids_symphony/` | Up to 128k multi-core L01Q AVX2 3D boids across 10 species with L01Q 8-band Goertzel audio DSP, per-species trajectories & audio modulation, autonomous flying camera, and Shift-toggled slider UI |
 
 ## Building
 

@@ -1,0 +1,16 @@
+// ============================================================================
+// 03_ocean_abyss.l01q — Bioluminescent Deep-Sea Teal & Sapphire
+// ============================================================================
+// Cool underwater tones with bright turquoise caustic highlights along orbit traps.
+// ============================================================================
+fn color(t: f64, trap: f64, anim_t: f64, time: f64) -> (f64, f64, f64) {
+    let wave = 0.5 - 0.5 * fast_cos(t * 6.2831853);
+    let caustic = fast_exp(-trap * 5.5);
+
+    // TRY: Increase `0.65` in `g` or swap `g` and `r` for a sunset coral reef!
+    let r = clamp(0.03 + wave * wave * 0.35 + caustic * 0.45 + anim_t * 0.0 + time * 0.0, 0.0, 1.0);
+    let g = clamp(0.10 + wave * 0.68 + caustic * 0.55, 0.0, 1.0);
+    let b = clamp(0.22 + wave * 0.78 + caustic * 0.35, 0.0, 1.0);
+
+    return (r, g, b);
+}

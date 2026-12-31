@@ -13,8 +13,8 @@ COMMON_FLAGS=(
     -s ENVIRONMENT='web,node'
 )
 
-echo "=== [1/5] L0 Studio ==="
-"${REPO_ROOT}/examples/l0_studio/wasm/build_wasm.sh" "${DOCS}"
+echo "=== [1/5] L01Q Studio ==="
+"${REPO_ROOT}/examples/l01q_studio/wasm/build_wasm.sh" "${DOCS}"
 
 echo "=== [2/5] Audio Viz ==="
 mkdir -p "${DOCS}/audio_viz"
@@ -81,10 +81,10 @@ mkdir -p "${DOCS}/benchmarks"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/benchmarks/wasm/wasm_bridge.cpp" \
     "${REPO_ROOT}/examples/benchmarks/baseline_fastmath.cpp" \
-    -s EXPORT_NAME="createL0Benchmarks" \
+    -s EXPORT_NAME="createL01QBenchmarks" \
     -s EXPORTED_FUNCTIONS='["_bench_count","_bench_registry_json","_bench_run_json","_bench_inspect_json","_bench_roofline_json"]' \
     -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
-    -o "${DOCS}/benchmarks/l0_benchmarks.js"
+    -o "${DOCS}/benchmarks/l01q_benchmarks.js"
 cp "${REPO_ROOT}/examples/benchmarks/wasm/index.html" "${DOCS}/benchmarks/index.html"
 
 echo "=== Summary ==="

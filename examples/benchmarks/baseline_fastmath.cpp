@@ -1,6 +1,6 @@
 #include "baseline_fastmath.h"
 
-#include <l0/bench.h>
+#include <l01q/bench.h>
 
 #include <algorithm>
 #include <chrono>
@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace l0bench {
+namespace l01qbench {
 
 RooflineMetrics measure_roofline() noexcept {
     RooflineMetrics m{};
@@ -30,7 +30,7 @@ RooflineMetrics measure_roofline() noexcept {
 
         // Warmup
         for (std::size_t i = 0; i < kN; ++i) pa[i] = pb[i] + scalar * pc[i];
-        l0::do_not_optimize(pa[0]);
+        l01q::do_not_optimize(pa[0]);
 
         const auto t0 = std::chrono::steady_clock::now();
         for (int it = 0; it < kIters; ++it) {
@@ -40,7 +40,7 @@ RooflineMetrics measure_roofline() noexcept {
             for (std::size_t i = 0; i < kN; ++i) {
                 pa[i] = pb[i] + scalar * pc[i];
             }
-            l0::do_not_optimize(pa[it & 15]);
+            l01q::do_not_optimize(pa[it & 15]);
         }
         const auto t1 = std::chrono::steady_clock::now();
         const double sec = std::chrono::duration<double>(t1 - t0).count();
@@ -75,7 +75,7 @@ RooflineMetrics measure_roofline() noexcept {
             }
         }
         const auto t1 = std::chrono::steady_clock::now();
-        l0::do_not_optimize(acc[0]);
+        l01q::do_not_optimize(acc[0]);
         const double sec = std::chrono::duration<double>(t1 - t0).count();
         // 2 FLOPs per FMA (1 mul + 1 add)
         const double flops = static_cast<double>(kSteps) * static_cast<double>(kLanes) * 2.0;
@@ -181,4 +181,4 @@ void fastmath_waveshaper(
     }
 }
 
-} // namespace l0bench
+} // namespace l01qbench

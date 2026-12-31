@@ -27,7 +27,7 @@ struct GameState {
     static constexpr int kMaxBullets   = 2048;
     static constexpr int kMaxParticles = 32768;
 
-    bool use_l0 = true;
+    bool use_l01q = true;
     int active_enemies = 24000;
     float hero_x = 0.0f, hero_y = 0.0f;
     float hero_hp = 100.0f;
@@ -201,13 +201,13 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1200, 800, "L0 Horde Survivor", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1200, 800, "L01Q Horde Survivor", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
     }
     glfwMakeContextCurrent(win);
-    glfwSwapInterval(0); // Uncapped FPS so you can directly see L0 AVX2 vs Scalar C++ FPS!
+    glfwSwapInterval(0); // Uncapped FPS so you can directly see L01Q AVX2 vs Scalar C++ FPS!
 
     GameState gs;
     gs.init();
@@ -222,7 +222,7 @@ int main() {
                 glfwSetWindowShouldClose(w, GLFW_TRUE);
                 break;
             case GLFW_KEY_B:
-                if (action == GLFW_PRESS) g->use_l0 = !g->use_l0;
+                if (action == GLFW_PRESS) g->use_l01q = !g->use_l01q;
                 break;
             case GLFW_KEY_SPACE:
                 if (action == GLFW_PRESS) g->trigger_nova();
@@ -245,10 +245,10 @@ int main() {
         }
     });
 
-    std::cout << "=== L0 Horde Survivor Arena ===\n"
+    std::cout << "=== L01Q Horde Survivor Arena ===\n"
               << "  WASD / Arrows : Move hero\n"
               << "  Space         : Nova shockwave\n"
-              << "  B             : Toggle L0 AVX2 SimdF32 vs Scalar C++ live!\n"
+              << "  B             : Toggle L01Q AVX2 SimdF32 vs Scalar C++ live!\n"
               << "  + / -         : Increase / decrease enemy count (4k .. 64k)\n"
               << "  R             : Reset   |   Q / Esc : Quit\n";
 
@@ -284,44 +284,44 @@ int main() {
             gs.fire_volley(18);
         }
 
-        // Timed core simulation step: L0 AVX2 SimdF32 vs Scalar C++
+        // Timed core simulation step: L01Q AVX2 SimdF32 vs Scalar C++
         const double sim_t0 = glfwGetTime();
-        if (gs.use_l0) {
-            l0::run_soa<l0::SimdF32>(
+        if (gs.use_l01q) {
+            l01q::run_soa<l01q::SimdF32>(
                 horde::kEnemySteer, gs.active_enemies,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.ex.data()), l0::soa_in<"y">(gs.ey.data()),
-                    l0::soa_in<"vx">(gs.evx.data()), l0::soa_in<"vy">(gs.evy.data()),
-                    l0::soa_in<"hp">(gs.ehp.data()), l0::soa_in<"spd">(gs.espd.data()),
-                    l0::soa_in<"phase">(gs.ephase.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.ex.data()), l0::soa_out<"y">(gs.ey.data()),
-                    l0::soa_out<"vx">(gs.evx.data()), l0::soa_out<"vy">(gs.evy.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.ex.data()), l01q::soa_in<"y">(gs.ey.data()),
+                    l01q::soa_in<"vx">(gs.evx.data()), l01q::soa_in<"vy">(gs.evy.data()),
+                    l01q::soa_in<"hp">(gs.ehp.data()), l01q::soa_in<"spd">(gs.espd.data()),
+                    l01q::soa_in<"phase">(gs.ephase.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.ex.data()), l01q::soa_out<"y">(gs.ey.data()),
+                    l01q::soa_out<"vx">(gs.evx.data()), l01q::soa_out<"vy">(gs.evy.data())),
                 gs.hero_x, gs.hero_y, dt, gs.time_sec);
 
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 horde::kBulletStep, GameState::kMaxBullets,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.bx.data()), l0::soa_in<"y">(gs.by.data()),
-                    l0::soa_in<"vx">(gs.bvx.data()), l0::soa_in<"vy">(gs.bvy.data()),
-                    l0::soa_in<"life">(gs.blife.data()),
-                    l0::soa_in<"tx">(gs.btx.data()), l0::soa_in<"ty">(gs.bty.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.bx.data()), l0::soa_out<"y">(gs.by.data()),
-                    l0::soa_out<"vx">(gs.bvx.data()), l0::soa_out<"vy">(gs.bvy.data()),
-                    l0::soa_out<"life">(gs.blife.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.bx.data()), l01q::soa_in<"y">(gs.by.data()),
+                    l01q::soa_in<"vx">(gs.bvx.data()), l01q::soa_in<"vy">(gs.bvy.data()),
+                    l01q::soa_in<"life">(gs.blife.data()),
+                    l01q::soa_in<"tx">(gs.btx.data()), l01q::soa_in<"ty">(gs.bty.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.bx.data()), l01q::soa_out<"y">(gs.by.data()),
+                    l01q::soa_out<"vx">(gs.bvx.data()), l01q::soa_out<"vy">(gs.bvy.data()),
+                    l01q::soa_out<"life">(gs.blife.data())),
                 dt);
 
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 horde::kParticleStep, GameState::kMaxParticles,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.px.data()), l0::soa_in<"y">(gs.py.data()),
-                    l0::soa_in<"vx">(gs.pvx.data()), l0::soa_in<"vy">(gs.pvy.data()),
-                    l0::soa_in<"life">(gs.plife.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.px.data()), l0::soa_out<"y">(gs.py.data()),
-                    l0::soa_out<"vx">(gs.pvx.data()), l0::soa_out<"vy">(gs.pvy.data()),
-                    l0::soa_out<"life">(gs.plife.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.px.data()), l01q::soa_in<"y">(gs.py.data()),
+                    l01q::soa_in<"vx">(gs.pvx.data()), l01q::soa_in<"vy">(gs.pvy.data()),
+                    l01q::soa_in<"life">(gs.plife.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.px.data()), l01q::soa_out<"y">(gs.py.data()),
+                    l01q::soa_out<"vx">(gs.pvx.data()), l01q::soa_out<"vy">(gs.pvy.data()),
+                    l01q::soa_out<"life">(gs.plife.data())),
                 dt);
         } else {
             horde::enemy_steer_scalar(
@@ -431,8 +431,8 @@ int main() {
             fps_accum = 0.0;
             fps_frames = 0;
             std::snprintf(title_buf, sizeof(title_buf),
-                          "L0 Horde Survivor | [%s] | sim=%.2f ms | %.0f FPS | enemies=%d | kills=%d | HP=%.0f | [B] toggle",
-                          gs.use_l0 ? "L0 AVX2 f32" : "SCALAR C++",
+                          "L01Q Horde Survivor | [%s] | sim=%.2f ms | %.0f FPS | enemies=%d | kills=%d | HP=%.0f | [B] toggle",
+                          gs.use_l01q ? "L01Q AVX2 f32" : "SCALAR C++",
                           smooth_sim_ms, display_fps, gs.active_enemies, gs.kills, gs.hero_hp);
             glfwSetWindowTitle(win, title_buf);
         }

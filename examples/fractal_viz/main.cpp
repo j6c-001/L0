@@ -1,7 +1,7 @@
 #include "kernels.h"
 
-#include <l0/l0.h>
-#include <l0/runtime.h>
+#include <l01q/l01q.h>
+#include <l01q/runtime.h>
 
 #include <GLFW/glfw3.h>
 #include <GL/gl.h>
@@ -110,17 +110,17 @@ struct FractalApp {
     std::vector<Entry> custom_fractals;
     std::vector<Entry> palettes;
 
-    // 0 .. kBuiltinCount-1 = consteval AVX2 fractals; >= kBuiltinCount = live .l0 custom fractals
+    // 0 .. kBuiltinCount-1 = consteval AVX2 fractals; >= kBuiltinCount = live .l01q custom fractals
     int fractal_idx = 0;
     int palette_idx = 0;
 
-    // Live-compiled L0 programs + hot-reload timestamps
-    l0::RuntimeProgram active_pal{};
+    // Live-compiled L01Q programs + hot-reload timestamps
+    l01q::RuntimeProgram active_pal{};
     bool has_pal = false;
     std::filesystem::file_time_type pal_mtime{};
     std::string pal_status = "OK";
 
-    l0::RuntimeProgram active_frac{};
+    l01q::RuntimeProgram active_frac{};
     bool has_frac = false;
     std::filesystem::file_time_type frac_mtime{};
     std::string frac_status = "OK";
@@ -128,7 +128,7 @@ struct FractalApp {
     double next_watch_t = 0.0;
     float time_sec = 0.0f;
 
-    // 2D Palette LUT (256 smooth-iter entries x 32 orbit-trap entries), updated from live .l0 palette!
+    // 2D Palette LUT (256 smooth-iter entries x 32 orbit-trap entries), updated from live .l01q palette!
     static constexpr int kLutT = 256;
     static constexpr int kLutTrap = 32;
     std::array<uint32_t, kLutT * kLutTrap> pal_lut{};
@@ -150,12 +150,12 @@ struct FractalApp {
     // Progressive pass state: 0 = 1/4 res (fast), 1 = 1/2 res, 2 = full res, 3 = done!
     int prog_pass = 0;
     bool interacting = false;
-    bool compare_mode = false; // Split-screen visual race: Left = L0 AVX2, Right = Scalar C++ Ref
+    bool compare_mode = false; // Split-screen visual race: Left = L01Q AVX2, Right = Scalar C++ Ref
     unsigned int num_threads = 4;
 
     // Live compute telemetry (updated on every render pass, held when idle)
-    double l0_ms = 0.0, l0_gflops = 0.0, l0_miters_s = 0.0;
-    uint64_t l0_iters = 0;
+    double l01q_ms = 0.0, l01q_gflops = 0.0, l01q_miters_s = 0.0;
+    uint64_t l01q_iters = 0;
     double ref_ms = 0.0, ref_gflops = 0.0, ref_miters_s = 0.0;
     uint64_t ref_iters = 0;
 
@@ -189,7 +189,7 @@ struct FractalApp {
                 if (!fs::is_directory(dir, ec) || ec) continue;
                 std::vector<fs::path> files;
                 for (const auto& e : fs::directory_iterator(dir, ec)) {
-                    if (e.is_regular_file(ec) && e.path().extension() == ".l0") files.push_back(e.path());
+                    if (e.is_regular_file(ec) && e.path().extension() == ".l01q") files.push_back(e.path());
                 }
                 if (!files.empty()) {
                     std::sort(files.begin(), files.end());
@@ -200,12 +200,12 @@ struct FractalApp {
         };
 
         std::vector<fs::path> fdirs, pdirs;
-#ifdef L0_FRAC_SOURCE_FRACTALS_DIR
-        fdirs.emplace_back(L0_FRAC_SOURCE_FRACTALS_DIR);
+#ifdef L01Q_FRAC_SOURCE_FRACTALS_DIR
+        fdirs.emplace_back(L01Q_FRAC_SOURCE_FRACTALS_DIR);
 #endif
         fdirs.push_back(bin_dir / "fractals");
-#ifdef L0_FRAC_SOURCE_PALETTES_DIR
-        pdirs.emplace_back(L0_FRAC_SOURCE_PALETTES_DIR);
+#ifdef L01Q_FRAC_SOURCE_PALETTES_DIR
+        pdirs.emplace_back(L01Q_FRAC_SOURCE_PALETTES_DIR);
 #endif
         pdirs.push_back(bin_dir / "palettes");
 
@@ -224,7 +224,7 @@ struct FractalApp {
         std::ifstream ifs(p);
         if (!ifs) { pal_status = "ERR: open"; return false; }
         std::ostringstream ss; ss << ifs.rdbuf();
-        auto res = l0::compile_runtime(ss.str());
+        auto res = l01q::compile_runtime(ss.str());
         if (!res) {
             char eb[128];
             std::snprintf(eb, sizeof(eb), "PAL L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -258,7 +258,7 @@ struct FractalApp {
         std::ifstream ifs(p);
         if (!ifs) { frac_status = "ERR: open"; return false; }
         std::ostringstream ss; ss << ifs.rdbuf();
-        auto res = l0::compile_runtime(ss.str());
+        auto res = l01q::compile_runtime(ss.str());
         if (!res) {
             char eb[128];
             std::snprintf(eb, sizeof(eb), "FRAC L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -426,7 +426,7 @@ struct FractalApp {
         const bool init_z_is_c = (fidx == 1) || (custom && custom_fractals[static_cast<std::size_t>(fidx - kBuiltinCount)].label.find("julia") != std::string::npos);
         const double ops_per_iter = current_ops_per_iter();
 
-        // 1. L0 AVX2 SimdF64 pass (full screen normally, or LEFT half in compare_mode)
+        // 1. L01Q AVX2 SimdF64 pass (full screen normally, or LEFT half in compare_mode)
         {
             const double t0 = glfwGetTime();
             std::atomic<int> next_row{0};
@@ -452,13 +452,13 @@ struct FractalApp {
                             // 2-stream interleaved AVX2 SimdF64 (8 pixels in flight per thread!)
                             auto run_builtin = [&](const auto& kern) {
                                 for (int s = 0; s < max_it; s += 4) {
-                                    l0::run_soa<l0::SimdF64, 2>(
+                                    l01q::run_soa<l01q::SimdF64, 2>(
                                         kern, 8,
-                                        l0::soa_fields(l0::soa_in<"zr">(zr), l0::soa_in<"zi">(zi),
-                                                       l0::soa_in<"cr">(cr), l0::soa_in<"ci">(ci),
-                                                       l0::soa_in<"it">(it), l0::soa_in<"trap">(tr)),
-                                        l0::soa_fields(l0::soa_out<"zr">(zr), l0::soa_out<"zi">(zi),
-                                                       l0::soa_out<"it">(it), l0::soa_out<"trap">(tr)),
+                                        l01q::soa_fields(l01q::soa_in<"zr">(zr), l01q::soa_in<"zi">(zi),
+                                                       l01q::soa_in<"cr">(cr), l01q::soa_in<"ci">(ci),
+                                                       l01q::soa_in<"it">(it), l01q::soa_in<"trap">(tr)),
+                                        l01q::soa_fields(l01q::soa_out<"zr">(zr), l01q::soa_out<"zi">(zi),
+                                                       l01q::soa_out<"it">(it), l01q::soa_out<"trap">(tr)),
                                         p_kr, p_ki);
                                     bool any_alive = false;
                                     for (int k = 0; k < 8; ++k) {
@@ -476,7 +476,7 @@ struct FractalApp {
                                 default: run_builtin(fractal::kCeltic4); break;
                             }
                         } else {
-#if defined(__AVX2__) && L0_HAS_BATCH_F64
+#if defined(__AVX2__) && L01Q_HAS_BATCH_F64
                             for (int half = 0; half < 8; half += 4) {
                                 __m256d vzr = _mm256_loadu_pd(zr + half);
                                 __m256d vzi = _mm256_loadu_pd(zi + half);
@@ -490,14 +490,14 @@ struct FractalApp {
                                 const __m256d vone  = _mm256_set1_pd(1.0);
                                 const __m256d vabs  = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFFLL));
                                 const __m256d v015  = _mm256_set1_pd(0.15);
-                                std::array<l0::detail::SimdF64, 8> out{};
+                                std::array<l01q::detail::SimdF64, 8> out{};
 
                                 for (int s = 0; s < max_it; ++s) {
                                     const __m256d r2 = _mm256_add_pd(_mm256_mul_pd(vzr, vzr), _mm256_mul_pd(vzi, vzi));
                                     const __m256d alive = _mm256_cmp_pd(r2, vbail, _CMP_LT_OQ);
                                     if (_mm256_movemask_pd(alive) == 0) break;
 
-                                    const std::array<l0::detail::SimdF64, 6> args = {{ {vzr}, {vzi}, {vcr}, {vci}, {vkr}, {vki} }};
+                                    const std::array<l01q::detail::SimdF64, 6> args = {{ {vzr}, {vzi}, {vcr}, {vci}, {vkr}, {vki} }};
                                     active_frac.eval_simd_f64(args, out);
 
                                     vzr = _mm256_blendv_pd(vzr, out[0].v, alive);
@@ -529,10 +529,10 @@ struct FractalApp {
             pool.clear();
 
             const double dt_s = std::max(glfwGetTime() - t0, 1e-6);
-            l0_ms = dt_s * 1000.0;
-            l0_iters = iter_sum.load(std::memory_order_relaxed);
-            l0_miters_s = (static_cast<double>(l0_iters) / dt_s) * 1e-6;
-            l0_gflops   = (static_cast<double>(l0_iters) * ops_per_iter / dt_s) * 1e-9;
+            l01q_ms = dt_s * 1000.0;
+            l01q_iters = iter_sum.load(std::memory_order_relaxed);
+            l01q_miters_s = (static_cast<double>(l01q_iters) / dt_s) * 1e-6;
+            l01q_gflops   = (static_cast<double>(l01q_iters) * ops_per_iter / dt_s) * 1e-9;
         }
 
         // 2. Reference Scalar C++ pass (RIGHT half when compare_mode is ON)
@@ -700,7 +700,7 @@ struct FractalApp {
             draw_rect(fx - 0.004f, fx + 0.004f, ym - 0.028f, ym + 0.028f, 1.0f, 1.0f, 1.0f, 0.96f);
 
             char vb[48];
-            if (id == 0)      std::snprintf(vb, sizeof(vb), "%s %d/%d", is_custom_fractal() ? "L0" : "SIMD", fractal_idx + 1, total_fractals());
+            if (id == 0)      std::snprintf(vb, sizeof(vb), "%s %d/%d", is_custom_fractal() ? "L01Q" : "SIMD", fractal_idx + 1, total_fractals());
             else if (id == 1) std::snprintf(vb, sizeof(vb), "P%d/%d", palette_idx + 1, static_cast<int>(palettes.size()));
             else if (id == 2) std::snprintf(vb, sizeof(vb), "%d", max_iter);
             else if (id == 3) std::snprintf(vb, sizeof(vb), "%.2f", cycle_speed);
@@ -718,12 +718,12 @@ struct FractalApp {
             draw_rect(-0.97f, 0.14f, -0.96f, -0.82f, 0.03f, 0.04f, 0.08f, 0.80f);
             draw_rect(-0.97f, -0.96f, -0.96f, -0.82f, 0.22f, 0.85f, 0.95f, 0.95f);
             glColor4f(0.88f, 0.96f, 1.0f, 0.96f);
-            std::snprintf(buf, sizeof(buf), "L0 AVX2 %uT  %.1f GFLOP/S  %.0f MITER/S",
-                          num_threads, l0_gflops, l0_miters_s);
+            std::snprintf(buf, sizeof(buf), "L01Q AVX2 %uT  %.1f GFLOP/S  %.0f MITER/S",
+                          num_threads, l01q_gflops, l01q_miters_s);
             draw_hud_text(-0.945f, -0.848f, 0.012f, 0.026f, buf);
             glColor4f(0.66f, 0.78f, 0.90f, 0.92f);
             std::snprintf(buf, sizeof(buf), "PASS %.1fMS  %.2fM ITERS  PRESS C TO COMPARE",
-                          l0_ms, static_cast<double>(l0_iters) * 1e-6);
+                          l01q_ms, static_cast<double>(l01q_iters) * 1e-6);
             draw_hud_text(-0.945f, -0.905f, 0.011f, 0.022f, buf);
             return;
         }
@@ -731,28 +731,28 @@ struct FractalApp {
         // Split-screen vertical divider down the center (x = 0)
         draw_rect(-0.003f, 0.003f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.78f);
 
-        // Top side badges: LEFT = L0 AVX2 | RIGHT = REF SCALAR
+        // Top side badges: LEFT = L01Q AVX2 | RIGHT = REF SCALAR
         draw_rect(-0.29f, -0.02f, 0.86f, 0.95f, 0.04f, 0.16f, 0.22f, 0.86f);
         draw_rect( 0.02f,  0.34f, 0.86f, 0.95f, 0.24f, 0.10f, 0.06f, 0.86f);
         glColor4f(0.35f, 0.95f, 1.0f, 0.98f);
-        draw_hud_text(-0.26f, 0.922f, 0.014f, 0.032f, "L0 AVX2");
+        draw_hud_text(-0.26f, 0.922f, 0.014f, 0.032f, "L01Q AVX2");
         glColor4f(1.0f, 0.65f, 0.30f, 0.98f);
         draw_hud_text( 0.05f, 0.922f, 0.014f, 0.032f, "REF SCALAR");
 
         // Bottom live visual throughput comparison bar panel
         draw_rect(-0.96f, 0.96f, -0.96f, -0.71f, 0.03f, 0.04f, 0.08f, 0.88f);
-        const double max_gf = std::max({l0_gflops, ref_gflops, 0.01});
-        const float l0_bar  = static_cast<float>(std::clamp(l0_gflops / max_gf, 0.03, 1.0));
+        const double max_gf = std::max({l01q_gflops, ref_gflops, 0.01});
+        const float l01q_bar  = static_cast<float>(std::clamp(l01q_gflops / max_gf, 0.03, 1.0));
         const float ref_bar = static_cast<float>(std::clamp(ref_gflops / max_gf, 0.03, 1.0));
-        const double speedup = (ref_gflops > 1e-6) ? (l0_gflops / ref_gflops) : 1.0;
+        const double speedup = (ref_gflops > 1e-6) ? (l01q_gflops / ref_gflops) : 1.0;
 
-        // Bar 1: L0 AVX2 (cyan-green)
+        // Bar 1: L01Q AVX2 (cyan-green)
         draw_rect(-0.62f, 0.56f, -0.79f, -0.735f, 0.10f, 0.13f, 0.18f, 0.90f);
-        draw_rect(-0.62f, -0.62f + 1.18f * l0_bar, -0.79f, -0.735f, 0.18f, 0.86f, 0.92f, 0.94f);
+        draw_rect(-0.62f, -0.62f + 1.18f * l01q_bar, -0.79f, -0.735f, 0.18f, 0.86f, 0.92f, 0.94f);
         glColor4f(0.45f, 0.96f, 1.0f, 0.98f);
-        draw_hud_text(-0.94f, -0.746f, 0.013f, 0.028f, "L0 AVX2");
+        draw_hud_text(-0.94f, -0.746f, 0.013f, 0.028f, "L01Q AVX2");
         glColor4f(1.0f, 1.0f, 1.0f, 0.98f);
-        std::snprintf(buf, sizeof(buf), "%.1f GFLOP/S  %.1fMS", l0_gflops, l0_ms);
+        std::snprintf(buf, sizeof(buf), "%.1f GFLOP/S  %.1fMS", l01q_gflops, l01q_ms);
         draw_hud_text(-0.60f, -0.748f, 0.012f, 0.025f, buf);
 
         // Bar 2: Reference Scalar C++ (amber-orange)
@@ -771,8 +771,8 @@ struct FractalApp {
         draw_hud_text(0.615f, -0.785f, 0.015f, 0.036f, buf);
 
         glColor4f(0.75f, 0.82f, 0.92f, 0.92f);
-        std::snprintf(buf, sizeof(buf), "SAME %u THREADS  L0 %.0f MITER/S VS REF %.0f MITER/S  C TO EXIT",
-                      num_threads, l0_miters_s, ref_miters_s);
+        std::snprintf(buf, sizeof(buf), "SAME %u THREADS  L01Q %.0f MITER/S VS REF %.0f MITER/S  C TO EXIT",
+                      num_threads, l01q_miters_s, ref_miters_s);
         draw_hud_text(-0.94f, -0.905f, 0.011f, 0.022f, buf);
     }
 };
@@ -785,7 +785,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1280, 720, "L0 Fractal Visualizer", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1280, 720, "L01Q Fractal Visualizer", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
@@ -890,7 +890,7 @@ int main(int argc, char** argv) {
         a->prog_pass = 0;
     });
 
-    std::cout << "=== L0 Fractal Visualizer (AVX2 SimdF64 + Live Hot-Reload .l0 Fractals & Palettes) ===\n"
+    std::cout << "=== L01Q Fractal Visualizer (AVX2 SimdF64 + Live Hot-Reload .l01q Fractals & Palettes) ===\n"
               << "  Left-Drag: Pan | Scroll: Deep f64 Zoom | Right-Drag: Morph Julia/Custom (kr, ki)\n"
               << "  Press SHIFT for compact sliders & [ED FRAC] / [ED PAL] live editors!\n";
 
@@ -933,7 +933,7 @@ int main(int argc, char** argv) {
             if (!app.interacting) ++app.prog_pass;
         }
 
-        // Always update the live .l0 palette LUT & re-colorize (60+ FPS even while zooming!)
+        // Always update the live .l01q palette LUT & re-colorize (60+ FPS even while zooming!)
         app.rebuild_palette_lut();
         app.colorize_framebuffer();
 
@@ -966,8 +966,8 @@ int main(int argc, char** argv) {
         const char* pname = app.palettes.empty() ? "none" : app.palettes[static_cast<std::size_t>(app.palette_idx)].label.c_str();
         const double zoom = 2.6 / std::max(app.view_h, 1e-15);
         std::snprintf(title_buf, sizeof(title_buf),
-                      "L0 Fractal Viz | %s | %s | Zoom %.2ex | %.1f GFLOP/s | [C] Compare [Shift] UI",
-                      fname, pname, zoom, app.l0_gflops);
+                      "L01Q Fractal Viz | %s | %s | Zoom %.2ex | %.1f GFLOP/s | [C] Compare [Shift] UI",
+                      fname, pname, zoom, app.l01q_gflops);
         glfwSetWindowTitle(win, title_buf);
 
         glfwSwapBuffers(win);

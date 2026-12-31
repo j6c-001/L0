@@ -153,7 +153,7 @@ struct SpeciesConfig {
     int trajectory;     // 0=FIG8, 1=HELX, 2=TORS, 3=BFLY, 4=STAR
     float sep_r, vis_r;
     float sep_w, ali_w, coh_w, fear_scale, vortex_w, bloom_w, max_spd;
-    // Per-species audio modulation routing (evaluated in L0 kSpeciesAudioMod!)
+    // Per-species audio modulation routing (evaluated in L01Q kSpeciesAudioMod!)
     int audio_band;     // 0..7
     int mod_target;     // 0=BLOM, 1=SEP, 2=COH, 3=ALI, 4=SPD, 5=FEAR
     int mod_mode;       // 0=ABS, 1=ADD (additive with exponential decay)
@@ -194,8 +194,8 @@ inline float base_species_fear(int me, int other) noexcept {
 enum class ExecMode : int { L0MultiCore = 0, L0SingleCore = 1, ScalarSingleCore = 2 };
 const char* exec_mode_name(ExecMode m) noexcept {
     switch (m) {
-        case ExecMode::L0MultiCore:      return "L0-MC";
-        case ExecMode::L0SingleCore:     return "L0-1C";
+        case ExecMode::L0MultiCore:      return "L01Q-MC";
+        case ExecMode::L0SingleCore:     return "L01Q-1C";
         case ExecMode::ScalarSingleCore: return "SCLR";
     }
     return "";
@@ -228,12 +228,12 @@ struct BoidsApp {
     int track_idx = 0;
     boids::AudioEngine audio;
 
-    // L0 8-band Goertzel state
+    // L01Q 8-band Goertzel state
     std::array<float, 8> band_coeff{}, band_norm{}, band_s1{}, band_s2{}, band_raw{}, band_smooth{}, band_avg{}, band_burst{};
     std::array<float, boids::AudioEngine::kWindowSize> audio_win{};
     float energy_bass = 0.0f, energy_mid = 0.0f, energy_high = 0.0f, beat_pulse = 0.0f;
 
-    // L0 Per-Species Audio Modulator SoA buffers (size 10, evaluated in L0 kSpeciesAudioMod!)
+    // L01Q Per-Species Audio Modulator SoA buffers (size 10, evaluated in L01Q kSpeciesAudioMod!)
     std::array<float, kNumSpecies> sp_band_in{}, sp_burst_in{}, sp_env{}, sp_mode_f{}, sp_amt_f{}, sp_dec_f{}, sp_tgt_f{};
     std::array<float, kNumSpecies> sp_b_blom{}, sp_b_sep{}, sp_b_coh{}, sp_b_ali{}, sp_b_spd{}, sp_b_fear{};
     std::array<float, kNumSpecies> sp_m_blom{}, sp_m_sep{}, sp_m_coh{}, sp_m_ali{}, sp_m_spd{}, sp_m_fear{};
@@ -279,8 +279,8 @@ struct BoidsApp {
         fs::path bin_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
         if (!ec && !bin_dir.empty()) dirs.push_back(bin_dir / "assets");
         else if (argv0 && *argv0)    dirs.push_back(fs::weakly_canonical(argv0, ec).parent_path() / "assets");
-#ifdef L0_BOIDS_SOURCE_ASSETS_DIR
-        dirs.emplace_back(L0_BOIDS_SOURCE_ASSETS_DIR);
+#ifdef L01Q_BOIDS_SOURCE_ASSETS_DIR
+        dirs.emplace_back(L01Q_BOIDS_SOURCE_ASSETS_DIR);
 #endif
         for (const auto& dir : dirs) {
             if (!fs::is_directory(dir, ec) || ec) continue;
@@ -563,19 +563,19 @@ struct BoidsApp {
         band_s1.fill(0.0f);
         band_s2.fill(0.0f);
 
-        // 1. L0 8-wide AVX2 Goertzel DFT across all 8 frequency bands simultaneously
+        // 1. L01Q 8-wide AVX2 Goertzel DFT across all 8 frequency bands simultaneously
         for (int i = 0; i < boids::AudioEngine::kWindowSize; ++i) {
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 boids::kAudioGoertzelStep, 8,
-                l0::soa_fields(l0::soa_in<"coeff">(band_coeff.data()), l0::soa_in<"s1">(band_s1.data()), l0::soa_in<"s2">(band_s2.data())),
-                l0::soa_fields(l0::soa_out<"s1">(band_s1.data()), l0::soa_out<"s2">(band_s2.data())),
+                l01q::soa_fields(l01q::soa_in<"coeff">(band_coeff.data()), l01q::soa_in<"s1">(band_s1.data()), l01q::soa_in<"s2">(band_s2.data())),
+                l01q::soa_fields(l01q::soa_out<"s1">(band_s1.data()), l01q::soa_out<"s2">(band_s2.data())),
                 audio_win[i]);
         }
-        l0::run_soa<l0::SimdF32>(
+        l01q::run_soa<l01q::SimdF32>(
             boids::kAudioGoertzelMag, 8,
-            l0::soa_fields(l0::soa_in<"coeff">(band_coeff.data()), l0::soa_in<"s1">(band_s1.data()),
-                           l0::soa_in<"s2">(band_s2.data()), l0::soa_in<"norm">(band_norm.data())),
-            l0::soa_fields(l0::soa_out<"mag">(band_raw.data())));
+            l01q::soa_fields(l01q::soa_in<"coeff">(band_coeff.data()), l01q::soa_in<"s1">(band_s1.data()),
+                           l01q::soa_in<"s2">(band_s2.data()), l01q::soa_in<"norm">(band_norm.data())),
+            l01q::soa_fields(l01q::soa_out<"mag">(band_raw.data())));
 
         const float rise = std::min(1.0f, dt * 18.0f);
         const float fall = std::min(1.0f, dt * 5.5f);
@@ -595,7 +595,7 @@ struct BoidsApp {
         if (energy_bass - prev_bass > 0.12f) beat_pulse = 1.0f;
         beat_pulse = std::max(0.0f, beat_pulse - dt * 3.4f);
 
-        // 2. L0 8-wide AVX2 Per-Species Audio Modulation & Routing Kernel (ABS vs ADD+decay!)
+        // 2. L01Q 8-wide AVX2 Per-Species Audio Modulation & Routing Kernel (ABS vs ADD+decay!)
         for (int s = 0; s < kNumSpecies; ++s) {
             const auto& c = sp_cfg[s];
             sp_band_in[s]  = band_smooth[c.audio_band];
@@ -611,21 +611,21 @@ struct BoidsApp {
             sp_b_spd[s]    = c.max_spd;
             sp_b_fear[s]   = c.fear_scale;
         }
-        l0::run_soa<l0::SimdF32>(
+        l01q::run_soa<l01q::SimdF32>(
             boids::kSpeciesAudioMod, kNumSpecies,
-            l0::soa_fields(
-                l0::soa_in<"band">(sp_band_in.data()), l0::soa_in<"burst">(sp_burst_in.data()),
-                l0::soa_in<"env">(sp_env.data()), l0::soa_in<"mode">(sp_mode_f.data()),
-                l0::soa_in<"amt">(sp_amt_f.data()), l0::soa_in<"decay">(sp_dec_f.data()),
-                l0::soa_in<"tgt">(sp_tgt_f.data()),
-                l0::soa_in<"base_bloom">(sp_b_blom.data()), l0::soa_in<"base_sep">(sp_b_sep.data()),
-                l0::soa_in<"base_coh">(sp_b_coh.data()), l0::soa_in<"base_ali">(sp_b_ali.data()),
-                l0::soa_in<"base_spd">(sp_b_spd.data()), l0::soa_in<"base_fear">(sp_b_fear.data())),
-            l0::soa_fields(
-                l0::soa_out<"env">(sp_env.data()), l0::soa_out<"bloom">(sp_m_blom.data()),
-                l0::soa_out<"sep">(sp_m_sep.data()), l0::soa_out<"coh">(sp_m_coh.data()),
-                l0::soa_out<"ali">(sp_m_ali.data()), l0::soa_out<"spd">(sp_m_spd.data()),
-                l0::soa_out<"fear">(sp_m_fear.data())),
+            l01q::soa_fields(
+                l01q::soa_in<"band">(sp_band_in.data()), l01q::soa_in<"burst">(sp_burst_in.data()),
+                l01q::soa_in<"env">(sp_env.data()), l01q::soa_in<"mode">(sp_mode_f.data()),
+                l01q::soa_in<"amt">(sp_amt_f.data()), l01q::soa_in<"decay">(sp_dec_f.data()),
+                l01q::soa_in<"tgt">(sp_tgt_f.data()),
+                l01q::soa_in<"base_bloom">(sp_b_blom.data()), l01q::soa_in<"base_sep">(sp_b_sep.data()),
+                l01q::soa_in<"base_coh">(sp_b_coh.data()), l01q::soa_in<"base_ali">(sp_b_ali.data()),
+                l01q::soa_in<"base_spd">(sp_b_spd.data()), l01q::soa_in<"base_fear">(sp_b_fear.data())),
+            l01q::soa_fields(
+                l01q::soa_out<"env">(sp_env.data()), l01q::soa_out<"bloom">(sp_m_blom.data()),
+                l01q::soa_out<"sep">(sp_m_sep.data()), l01q::soa_out<"coh">(sp_m_coh.data()),
+                l01q::soa_out<"ali">(sp_m_ali.data()), l01q::soa_out<"spd">(sp_m_spd.data()),
+                l01q::soa_out<"fear">(sp_m_fear.data())),
             dt);
     }
 
@@ -801,20 +801,20 @@ struct BoidsApp {
             }
 
             if (exec_mode != ExecMode::ScalarSingleCore) {
-                l0::run_soa<l0::SimdF32>(
+                l01q::run_soa<l01q::SimdF32>(
                     boids::kBoidNeighborAccum, count,
-                    l0::soa_fields(
-                        l0::soa_in<"x">(x.data() + begin), l0::soa_in<"y">(y.data() + begin), l0::soa_in<"z">(z.data() + begin),
-                        l0::soa_in<"vx">(vx.data() + begin), l0::soa_in<"vy">(vy.data() + begin), l0::soa_in<"vz">(vz.data() + begin),
-                        l0::soa_in<"nx">(sc.nx.data()), l0::soa_in<"ny">(sc.ny.data()), l0::soa_in<"nz">(sc.nz.data()),
-                        l0::soa_in<"nvx">(sc.nvx.data()), l0::soa_in<"nvy">(sc.nvy.data()), l0::soa_in<"nvz">(sc.nvz.data()),
-                        l0::soa_in<"valid">(sc.valid.data()), l0::soa_in<"same">(sc.same.data()),
-                        l0::soa_in<"sep_r">(sep_r.data() + begin), l0::soa_in<"vis_r">(vis_r.data() + begin),
-                        l0::soa_in<"sep_w">(sep_w.data() + begin), l0::soa_in<"ali_w">(ali_w.data() + begin),
-                        l0::soa_in<"coh_w">(coh_w.data() + begin), l0::soa_in<"pair_fear">(sc.pair_fear.data()),
-                        l0::soa_in<"fx">(fx.data() + begin), l0::soa_in<"fy">(fy.data() + begin), l0::soa_in<"fz">(fz.data() + begin)),
-                    l0::soa_fields(
-                        l0::soa_out<"fx">(fx.data() + begin), l0::soa_out<"fy">(fy.data() + begin), l0::soa_out<"fz">(fz.data() + begin)));
+                    l01q::soa_fields(
+                        l01q::soa_in<"x">(x.data() + begin), l01q::soa_in<"y">(y.data() + begin), l01q::soa_in<"z">(z.data() + begin),
+                        l01q::soa_in<"vx">(vx.data() + begin), l01q::soa_in<"vy">(vy.data() + begin), l01q::soa_in<"vz">(vz.data() + begin),
+                        l01q::soa_in<"nx">(sc.nx.data()), l01q::soa_in<"ny">(sc.ny.data()), l01q::soa_in<"nz">(sc.nz.data()),
+                        l01q::soa_in<"nvx">(sc.nvx.data()), l01q::soa_in<"nvy">(sc.nvy.data()), l01q::soa_in<"nvz">(sc.nvz.data()),
+                        l01q::soa_in<"valid">(sc.valid.data()), l01q::soa_in<"same">(sc.same.data()),
+                        l01q::soa_in<"sep_r">(sep_r.data() + begin), l01q::soa_in<"vis_r">(vis_r.data() + begin),
+                        l01q::soa_in<"sep_w">(sep_w.data() + begin), l01q::soa_in<"ali_w">(ali_w.data() + begin),
+                        l01q::soa_in<"coh_w">(coh_w.data() + begin), l01q::soa_in<"pair_fear">(sc.pair_fear.data()),
+                        l01q::soa_in<"fx">(fx.data() + begin), l01q::soa_in<"fy">(fy.data() + begin), l01q::soa_in<"fz">(fz.data() + begin)),
+                    l01q::soa_fields(
+                        l01q::soa_out<"fx">(fx.data() + begin), l01q::soa_out<"fy">(fy.data() + begin), l01q::soa_out<"fz">(fz.data() + begin)));
             } else {
                 boids::boid_neighbor_scalar(
                     0, count,
@@ -830,21 +830,21 @@ struct BoidsApp {
         }
 
         if (exec_mode != ExecMode::ScalarSingleCore) {
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 boids::kBoidIntegrateBank, count,
-                l0::soa_fields(
-                    l0::soa_in<"x">(x.data() + begin), l0::soa_in<"y">(y.data() + begin), l0::soa_in<"z">(z.data() + begin),
-                    l0::soa_in<"vx">(vx.data() + begin), l0::soa_in<"vy">(vy.data() + begin), l0::soa_in<"vz">(vz.data() + begin),
-                    l0::soa_in<"fx">(fx.data() + begin), l0::soa_in<"fy">(fy.data() + begin), l0::soa_in<"fz">(fz.data() + begin),
-                    l0::soa_in<"vortex_w">(vortex_w.data() + begin), l0::soa_in<"pulse_w">(pulse_w.data() + begin),
-                    l0::soa_in<"guide_w">(guide_w.data() + begin), l0::soa_in<"max_spd">(max_spd.data() + begin),
-                    l0::soa_in<"band_e">(band_e.data() + begin), l0::soa_in<"burst_e">(burst_e.data() + begin),
-                    l0::soa_in<"cx">(bcx.data() + begin), l0::soa_in<"cy">(bcy.data() + begin), l0::soa_in<"cz">(bcz.data() + begin),
-                    l0::soa_in<"gx">(bgx.data() + begin), l0::soa_in<"gy">(bgy.data() + begin), l0::soa_in<"gz">(bgz.data() + begin),
-                    l0::soa_in<"tx">(btx.data() + begin), l0::soa_in<"ty">(bty.data() + begin), l0::soa_in<"tz">(btz.data() + begin)),
-                l0::soa_fields(
-                    l0::soa_out<"x">(x.data() + begin), l0::soa_out<"y">(y.data() + begin), l0::soa_out<"z">(z.data() + begin),
-                    l0::soa_out<"vx">(vx.data() + begin), l0::soa_out<"vy">(vy.data() + begin), l0::soa_out<"vz">(vz.data() + begin)),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(x.data() + begin), l01q::soa_in<"y">(y.data() + begin), l01q::soa_in<"z">(z.data() + begin),
+                    l01q::soa_in<"vx">(vx.data() + begin), l01q::soa_in<"vy">(vy.data() + begin), l01q::soa_in<"vz">(vz.data() + begin),
+                    l01q::soa_in<"fx">(fx.data() + begin), l01q::soa_in<"fy">(fy.data() + begin), l01q::soa_in<"fz">(fz.data() + begin),
+                    l01q::soa_in<"vortex_w">(vortex_w.data() + begin), l01q::soa_in<"pulse_w">(pulse_w.data() + begin),
+                    l01q::soa_in<"guide_w">(guide_w.data() + begin), l01q::soa_in<"max_spd">(max_spd.data() + begin),
+                    l01q::soa_in<"band_e">(band_e.data() + begin), l01q::soa_in<"burst_e">(burst_e.data() + begin),
+                    l01q::soa_in<"cx">(bcx.data() + begin), l01q::soa_in<"cy">(bcy.data() + begin), l01q::soa_in<"cz">(bcz.data() + begin),
+                    l01q::soa_in<"gx">(bgx.data() + begin), l01q::soa_in<"gy">(bgy.data() + begin), l01q::soa_in<"gz">(bgz.data() + begin),
+                    l01q::soa_in<"tx">(btx.data() + begin), l01q::soa_in<"ty">(bty.data() + begin), l01q::soa_in<"tz">(btz.data() + begin)),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(x.data() + begin), l01q::soa_out<"y">(y.data() + begin), l01q::soa_out<"z">(z.data() + begin),
+                    l01q::soa_out<"vx">(vx.data() + begin), l01q::soa_out<"vy">(vy.data() + begin), l01q::soa_out<"vz">(vz.data() + begin)),
                 step_dt, time_sec, 1.0f, energy_mid, beat_pulse);
         } else {
             boids::boid_integrate_scalar(
@@ -1028,7 +1028,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1360, 820, "L0 3D Boids Symphony", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1360, 820, "L01Q 3D Boids Symphony", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
@@ -1083,7 +1083,7 @@ int main(int argc, char** argv) {
         }
     });
 
-    std::cout << "=== L0 3D Boids Symphony (Per-Species L0 Audio Modulation & Trajectories) ===\n"
+    std::cout << "=== L01Q 3D Boids Symphony (Per-Species L01Q Audio Modulation & Trajectories) ===\n"
               << "  Press SHIFT to open/close the compact mouse slider UI (ESC/Q to quit)\n";
 
     glEnable(GL_DEPTH_TEST);
@@ -1103,11 +1103,11 @@ int main(int argc, char** argv) {
         app.step_dt = dt;
         app.log_flash = std::max(0.0f, app.log_flash - dt);
 
-        // 1. L0 8-band Goertzel DSP + L0 Per-Species Audio Modulator (ABS vs ADD+decay)
+        // 1. L01Q 8-band Goertzel DSP + L01Q Per-Species Audio Modulator (ABS vs ADD+decay)
         app.update_audio_and_species_mod(dt);
         app.update_per_species_trajectories(dt);
 
-        // 2. Multi-Core L0 3D Boids Simulation
+        // 2. Multi-Core L01Q 3D Boids Simulation
         const double sim_t0 = glfwGetTime();
         app.build_grid_and_params();
         if (app.exec_mode == ExecMode::L0MultiCore && app.num_threads > 1) {
@@ -1198,7 +1198,7 @@ int main(int argc, char** argv) {
         }
         glEnd();
 
-        // 2D Overlay: Shift-toggled Per-Species Slider UI + 8-band L0 Spectrum
+        // 2D Overlay: Shift-toggled Per-Species Slider UI + 8-band L01Q Spectrum
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1228,7 +1228,7 @@ int main(int argc, char** argv) {
             const char* tlabel = app.playlist.empty() ? "Synth"
                                : app.playlist[static_cast<std::size_t>(app.track_idx)].label.c_str();
             std::snprintf(title_buf, sizeof(title_buf),
-                          "L0 Boids Symphony | [%s] | %.2fms | %.0fFPS | %d boids | %d/10 sp | %s | [Shift] Config UI",
+                          "L01Q Boids Symphony | [%s] | %.2fms | %.0fFPS | %d boids | %d/10 sp | %s | [Shift] Config UI",
                           exec_mode_name(app.exec_mode),
                           smooth_sim_ms, display_fps, app.active_boids, app.active_species, tlabel);
             glfwSetWindowTitle(win, title_buf);

@@ -7,7 +7,7 @@
 // IEEE-754 accuracy checks in the main benchmark harness.
 // =============================================================================
 
-namespace l0bench {
+namespace l01qbench {
 
 struct RooflineMetrics {
     double stream_triad_gbs = 0.0;   // Memory bandwidth (GB/s) via STREAM Triad
@@ -43,4 +43,4 @@ void fastmath_waveshaper(
     int n,
     const float* __restrict in_s, float* __restrict out_y) noexcept;
 
-} // namespace l0bench
+} // namespace l01qbench

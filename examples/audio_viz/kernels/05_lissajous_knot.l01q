@@ -1,0 +1,50 @@
+// ============================================================================
+// 05_lissajous_knot.l01q — Audio-Reactive Lissajous Harmonograph
+// ============================================================================
+// Draws a continuously morphing 2D harmonic knot:
+//   x(t) = A * sin(fx * angle + phase)
+//   y(t) = B * sin(fy * angle)
+// Because each band draws a short chord from `a0` to `a1`, the 64 segments
+// weave a glowing neon ribbon knot that expands and twists with the music!
+//
+// OUTPUTS: (x0, y0, x1, y1, thick, r, g, b)
+// ============================================================================
+fn viz(u: f64, mag: f64, flux: f64, peak: f64, bass: f64, time: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+
+    // Parameter along the closed curve (0 .. 2*PI).
+    let a0 = u * 6.2831853;
+    let a1 = a0 + 0.14; // chord step size (TRY: 0.04 for dashes, 0.30 for bold chords)
+
+    // Harmonic frequency ratio (fx : fy) defines the knot topology!
+    // TRY THESE CLASSIC RATIOS:
+    //   fx = 1.0, fy = 2.0  -> figure-8 infinity loop
+    //   fx = 3.0, fy = 2.0  -> pretzel knot
+    //   fx = 3.0, fy = 4.0  -> intricate woven crown (default)
+    //   fx = 5.0, fy = 4.0  -> dense spirograph mesh
+    let fx = 3.0;
+    let fy = 4.0;
+
+    // Slowly drifting phase makes the knot rotate in fake 3D!
+    // TRY: Change `0.55` to `1.8` to spin the 3D illusion faster.
+    let phase = time * 0.55 + bass * 0.45;
+
+    // Overall scale swells on bass; individual segments bulge outward on band `mag`.
+    let scale_x = clamp(0.95 + bass * 0.25 + mag * 0.22, 0.40, 1.48);
+    let scale_y = clamp(0.68 + bass * 0.16 + mag * 0.18, 0.30, 0.94);
+
+    let x0 = fast_sin(fx * a0 + phase) * scale_x;
+    let y0 = fast_sin(fy * a0) * scale_y;
+    let x1 = fast_sin(fx * a1 + phase) * scale_x;
+    let y1 = fast_sin(fy * a1) * scale_y;
+
+    // Ribbon thickness pulses on snare/beat transients.
+    let thick = 0.012 + mag * 0.016 + flux * 0.018;
+
+    // Emerald-to-gold-to-magenta iridescence along the knot.
+    let r = clamp(0.20 + 0.80 * (0.5 + 0.5 * fast_sin(a0 * 2.0 + time * 1.4)) + flux * 0.4, 0.0, 1.0);
+    let g = clamp(0.85 - 0.50 * (0.5 + 0.5 * fast_cos(a0 * 3.0 - time)) + mag * 0.2, 0.0, 1.0);
+    let b = clamp(0.45 + 0.55 * (0.5 + 0.5 * fast_sin(a0 - time * 0.9)) + peak * 0.2, 0.0, 1.0);
+
+    return (x0, y0, x1, y1, thick, r, g, b);
+}

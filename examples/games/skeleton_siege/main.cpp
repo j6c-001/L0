@@ -26,8 +26,8 @@ std::filesystem::path find_asset(const char* argv0, const std::string& filename)
     if (ec || bin_dir.empty()) bin_dir = fs::weakly_canonical(argv0 ? argv0 : ".", ec).parent_path();
     const fs::path beside = bin_dir / "assets" / filename;
     if (fs::is_regular_file(beside, ec)) return beside;
-#ifdef L0_SIEGE_SOURCE_ASSETS_DIR
-    const fs::path src = fs::path(L0_SIEGE_SOURCE_ASSETS_DIR) / filename;
+#ifdef L01Q_SIEGE_SOURCE_ASSETS_DIR
+    const fs::path src = fs::path(L01Q_SIEGE_SOURCE_ASSETS_DIR) / filename;
     if (fs::is_regular_file(src, ec)) return src;
 #endif
     return filename;
@@ -110,7 +110,7 @@ struct SiegeGame {
     static constexpr int kMaxBullets = 1024;
     static constexpr int kMaxParticles = 32768;
 
-    bool use_l0 = true;
+    bool use_l01q = true;
     bool third_person = false;
     bool show_flow = false;
     int active_npcs = 128;
@@ -136,7 +136,7 @@ struct SiegeGame {
     float cam_yaw = 0.0f, cam_pitch = 0.18f;
     int last_player_cell = -1;
 
-    // Closed-world Nav Grid + Destructibles (SoA for L0 kNavRelax & kNavGradient!)
+    // Closed-world Nav Grid + Destructibles (SoA for L01Q kNavRelax & kNavGradient!)
     std::vector<CellKind> cell_kind;
     std::vector<float> cell_hp;
     std::vector<float> nav_blocked;
@@ -418,7 +418,7 @@ struct SiegeGame {
         if (cell_hp[cell_idx] <= 0.0f) {
             cell_kind[cell_idx] = CellKind::Open;
             nav_blocked[cell_idx] = 0.0f;
-            nav_dirty = true; // Trigger instant L0 nav-field re-routing!
+            nav_dirty = true; // Trigger instant L01Q nav-field re-routing!
             ++barricades_broken;
             emit_particles(wx, 4.5f, wz, 95, 1.0f, 0.60f, 0.15f, 38.0f, 7.0f);
             emit_particles(wx, 3.0f, wz, 40, 0.95f, 0.92f, 0.50f, 26.0f, 5.0f);
@@ -449,7 +449,7 @@ struct SiegeGame {
         }
     }
 
-    /// Recompute distance field & flow vectors using L0 8-wide AVX2 kNavRelax + kNavGradient!
+    /// Recompute distance field & flow vectors using L01Q 8-wide AVX2 kNavRelax + kNavGradient!
     void update_nav_field() {
         const int pgx = world_to_gx(px);
         const int pgz = world_to_gz(pz);
@@ -479,15 +479,15 @@ struct SiegeGame {
                 }
             }
 
-            if (use_l0) {
-                l0::run_soa<l0::SimdF32>(
+            if (use_l01q) {
+                l01q::run_soa<l01q::SimdF32>(
                     siege::kNavRelax, kCells,
-                    l0::soa_fields(
-                        l0::soa_in<"d">(src.data()),
-                        l0::soa_in<"dn">(nav_dn.data()), l0::soa_in<"ds">(nav_ds.data()),
-                        l0::soa_in<"de">(nav_de.data()), l0::soa_in<"dw">(nav_dw.data()),
-                        l0::soa_in<"blocked">(nav_blocked.data())),
-                    l0::soa_fields(l0::soa_out<"d">(dst.data())));
+                    l01q::soa_fields(
+                        l01q::soa_in<"d">(src.data()),
+                        l01q::soa_in<"dn">(nav_dn.data()), l01q::soa_in<"ds">(nav_ds.data()),
+                        l01q::soa_in<"de">(nav_de.data()), l01q::soa_in<"dw">(nav_dw.data()),
+                        l01q::soa_in<"blocked">(nav_blocked.data())),
+                    l01q::soa_fields(l01q::soa_out<"d">(dst.data())));
             } else {
                 siege::nav_relax_scalar(
                     kCells, src.data(), nav_dn.data(), nav_ds.data(), nav_de.data(), nav_dw.data(),
@@ -510,14 +510,14 @@ struct SiegeGame {
                 nav_de[i] = df[row + std::min(gx + 1, kGridN - 1)];
             }
         }
-        if (use_l0) {
-            l0::run_soa<l0::SimdF32>(
+        if (use_l01q) {
+            l01q::run_soa<l01q::SimdF32>(
                 siege::kNavGradient, kCells,
-                l0::soa_fields(
-                    l0::soa_in<"dn">(nav_dn.data()), l0::soa_in<"ds">(nav_ds.data()),
-                    l0::soa_in<"de">(nav_de.data()), l0::soa_in<"dw">(nav_dw.data()),
-                    l0::soa_in<"blocked">(nav_blocked.data())),
-                l0::soa_fields(l0::soa_out<"fx">(flow_x.data()), l0::soa_out<"fz">(flow_z.data())));
+                l01q::soa_fields(
+                    l01q::soa_in<"dn">(nav_dn.data()), l01q::soa_in<"ds">(nav_ds.data()),
+                    l01q::soa_in<"de">(nav_de.data()), l01q::soa_in<"dw">(nav_dw.data()),
+                    l01q::soa_in<"blocked">(nav_blocked.data())),
+                l01q::soa_fields(l01q::soa_out<"fx">(flow_x.data()), l01q::soa_out<"fz">(flow_z.data())));
         } else {
             siege::nav_grad_scalar(
                 kCells, nav_dn.data(), nav_ds.data(), nav_de.data(), nav_dw.data(),
@@ -604,13 +604,13 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1280, 780, "L0 Skeleton Siege", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1280, 780, "L01Q Skeleton Siege", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
     }
     glfwMakeContextCurrent(win);
-    glfwSwapInterval(0); // Uncapped FPS to showcase L0 AVX2 vs Scalar C++ speedup!
+    glfwSwapInterval(0); // Uncapped FPS to showcase L01Q AVX2 vs Scalar C++ speedup!
 
     SiegeGame gs;
     gs.load_clips(argc > 0 ? argv[0] : nullptr);
@@ -627,7 +627,7 @@ int main(int argc, char** argv) {
                 glfwSetWindowShouldClose(w, GLFW_TRUE);
                 break;
             case GLFW_KEY_B:
-                if (action == GLFW_PRESS) g->use_l0 = !g->use_l0;
+                if (action == GLFW_PRESS) g->use_l01q = !g->use_l01q;
                 break;
             case GLFW_KEY_V:
                 if (action == GLFW_PRESS) {
@@ -683,13 +683,13 @@ int main(int argc, char** argv) {
         g->mouse_y = my;
     });
 
-    std::cout << "=== L0 Skeleton Siege (Full L0 Sim: NavRelax + AI + BVH + 2-Bone Arm IK + FK + 3D Particles) ===\n"
+    std::cout << "=== L01Q Skeleton Siege (Full L01Q Sim: NavRelax + AI + BVH + 2-Bone Arm IK + FK + 3D Particles) ===\n"
               << "  WASD / Shift / C / Space : Move / Sprint / Crouch / Jump\n"
               << "  Left-Click               : Shoot plasma rifle (with live 2-bone Arm IK)\n"
               << "  Right-Click / E          : Explosive blast (shatters barricades & explodes skeletons)\n"
               << "  V                        : Toggle Camera (Top-Down Twin-Stick <-> 3rd-Person Over-the-Shoulder)\n"
-              << "  F                        : Toggle live L0 Pathfinding Flow-Field arrows\n"
-              << "  B                        : Toggle L0 AVX2 SimdF32 vs Scalar C++ live!\n"
+              << "  F                        : Toggle live L01Q Pathfinding Flow-Field arrows\n"
+              << "  B                        : Toggle L01Q AVX2 SimdF32 vs Scalar C++ live!\n"
               << "  + / -                    : Scale animated armed skeletons (32 .. 512)\n"
               << "  R : Reset   |   Q / Esc : Quit\n";
 
@@ -772,11 +772,11 @@ int main(int argc, char** argv) {
         gs.p_blast_cd = std::max(0.0f, gs.p_blast_cd - dt);
 
         // =====================================================================
-        // 2. TIMED FULL L0 SIMULATION PIPELINE (B toggles L0 AVX2 vs Scalar C++)
+        // 2. TIMED FULL L01Q SIMULATION PIPELINE (B toggles L01Q AVX2 vs Scalar C++)
         // =====================================================================
         const double sim_t0 = glfwGetTime();
 
-        // 2a. L0 Parallel Nav Relaxation & Flow Gradient (re-routes on barricade break!)
+        // 2a. L01Q Parallel Nav Relaxation & Flow Gradient (re-routes on barricade break!)
         gs.update_nav_field();
 
         // Sample flow field & LOS per NPC
@@ -789,23 +789,23 @@ int main(int argc, char** argv) {
             gs.nhit_flash[i] = std::max(0.0f, gs.nhit_flash[i] - dt * 5.0f);
         }
 
-        // 2b. L0 NPC AI Steering + Animation Phase/Blend
-        if (gs.use_l0) {
-            l0::run_soa<l0::SimdF32>(
+        // 2b. L01Q NPC AI Steering + Animation Phase/Blend
+        if (gs.use_l01q) {
+            l01q::run_soa<l01q::SimdF32>(
                 siege::kNpcSteer, gs.active_npcs,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.nx.data()), l0::soa_in<"z">(gs.nz.data()),
-                    l0::soa_in<"vx">(gs.nvx.data()), l0::soa_in<"vz">(gs.nvz.data()),
-                    l0::soa_in<"yaw">(gs.nyaw.data()), l0::soa_in<"hp">(gs.nhp.data()),
-                    l0::soa_in<"phase">(gs.nphase.data()),
-                    l0::soa_in<"fx">(gs.nfx.data()), l0::soa_in<"fz">(gs.nfz.data()),
-                    l0::soa_in<"los">(gs.nlos.data()), l0::soa_in<"pref_r">(gs.npref_r.data()),
-                    l0::soa_in<"max_spd">(gs.nmax_spd.data()), l0::soa_in<"seed">(gs.nseed.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.nx.data()), l0::soa_out<"z">(gs.nz.data()),
-                    l0::soa_out<"vx">(gs.nvx.data()), l0::soa_out<"vz">(gs.nvz.data()),
-                    l0::soa_out<"yaw">(gs.nyaw.data()), l0::soa_out<"blend">(gs.nblend.data()),
-                    l0::soa_out<"phase">(gs.nphase.data()), l0::soa_out<"move_w">(gs.nmove_w.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.nx.data()), l01q::soa_in<"z">(gs.nz.data()),
+                    l01q::soa_in<"vx">(gs.nvx.data()), l01q::soa_in<"vz">(gs.nvz.data()),
+                    l01q::soa_in<"yaw">(gs.nyaw.data()), l01q::soa_in<"hp">(gs.nhp.data()),
+                    l01q::soa_in<"phase">(gs.nphase.data()),
+                    l01q::soa_in<"fx">(gs.nfx.data()), l01q::soa_in<"fz">(gs.nfz.data()),
+                    l01q::soa_in<"los">(gs.nlos.data()), l01q::soa_in<"pref_r">(gs.npref_r.data()),
+                    l01q::soa_in<"max_spd">(gs.nmax_spd.data()), l01q::soa_in<"seed">(gs.nseed.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.nx.data()), l01q::soa_out<"z">(gs.nz.data()),
+                    l01q::soa_out<"vx">(gs.nvx.data()), l01q::soa_out<"vz">(gs.nvz.data()),
+                    l01q::soa_out<"yaw">(gs.nyaw.data()), l01q::soa_out<"blend">(gs.nblend.data()),
+                    l01q::soa_out<"phase">(gs.nphase.data()), l01q::soa_out<"move_w">(gs.nmove_w.data())),
                 gs.px, gs.pz, dt, gs.time_sec);
         } else {
             siege::npc_steer_scalar(
@@ -829,20 +829,20 @@ int main(int argc, char** argv) {
         // 2c. Pose Player + all NPCs (Hybrid Idle <-> Walk <-> Run + Crouch + Jump + Heavy)
         const int total_chars = gs.active_npcs + 1;
         {
-            if (gs.use_l0) anim::sample_pose_l0(gs.idle_clip, gs.time_sec, gs.tmp_idle);
+            if (gs.use_l01q) anim::sample_pose_l01q(gs.idle_clip, gs.time_sec, gs.tmp_idle);
             else           anim::sample_pose_scalar(gs.idle_clip, gs.time_sec, gs.tmp_idle);
 
             if (gs.p_jumping) {
-                if (gs.use_l0) anim::sample_pose_l0(gs.jump_clip, gs.p_jump_t * 1.8f, gs.tmp_out);
+                if (gs.use_l01q) anim::sample_pose_l01q(gs.jump_clip, gs.p_jump_t * 1.8f, gs.tmp_out);
                 else           anim::sample_pose_scalar(gs.jump_clip, gs.p_jump_t * 1.8f, gs.tmp_out);
             } else {
                 const float pw = (gs.p_phase - std::floor(gs.p_phase)) * gs.walk_clip.duration();
                 const float pr = (gs.p_phase + gs.run_phase_off - std::floor(gs.p_phase + gs.run_phase_off)) * gs.run_clip.duration();
-                if (gs.use_l0) {
-                    anim::sample_pose_l0(gs.walk_clip, pw, gs.tmp_a);
-                    anim::sample_pose_l0(gs.run_clip,  pr, gs.tmp_b);
-                    anim::blend_poses_l0(gs.tmp_a, gs.tmp_b, gs.p_blend, gs.tmp_loco);
-                    anim::blend_poses_l0(gs.tmp_idle, gs.tmp_loco, gs.p_move_w, gs.tmp_out);
+                if (gs.use_l01q) {
+                    anim::sample_pose_l01q(gs.walk_clip, pw, gs.tmp_a);
+                    anim::sample_pose_l01q(gs.run_clip,  pr, gs.tmp_b);
+                    anim::blend_poses_l01q(gs.tmp_a, gs.tmp_b, gs.p_blend, gs.tmp_loco);
+                    anim::blend_poses_l01q(gs.tmp_idle, gs.tmp_loco, gs.p_move_w, gs.tmp_out);
                 } else {
                     anim::sample_pose_scalar(gs.walk_clip, pw, gs.tmp_a);
                     anim::sample_pose_scalar(gs.run_clip,  pr, gs.tmp_b);
@@ -859,9 +859,9 @@ int main(int argc, char** argv) {
                 if (gs.narchetype[i] == 2) {
                     // Heavy Breacher uses Subject 17 heavy gait blended with Idle
                     const float th = (p_frac + gs.heavy_phase_off - std::floor(p_frac + gs.heavy_phase_off)) * gs.heavy_clip.duration();
-                    if (gs.use_l0) {
-                        anim::sample_pose_l0(gs.heavy_clip, th, gs.tmp_loco);
-                        anim::blend_poses_l0(gs.tmp_idle, gs.tmp_loco, mw, gs.tmp_out);
+                    if (gs.use_l01q) {
+                        anim::sample_pose_l01q(gs.heavy_clip, th, gs.tmp_loco);
+                        anim::blend_poses_l01q(gs.tmp_idle, gs.tmp_loco, mw, gs.tmp_out);
                     } else {
                         anim::sample_pose_scalar(gs.heavy_clip, th, gs.tmp_loco);
                         anim::blend_poses_scalar(gs.tmp_idle, gs.tmp_loco, mw, gs.tmp_out);
@@ -869,11 +869,11 @@ int main(int argc, char** argv) {
                 } else {
                     const float tw = p_frac * gs.walk_clip.duration();
                     const float tr = (p_frac + gs.run_phase_off - std::floor(p_frac + gs.run_phase_off)) * gs.run_clip.duration();
-                    if (gs.use_l0) {
-                        anim::sample_pose_l0(gs.walk_clip, tw, gs.tmp_a);
-                        anim::sample_pose_l0(gs.run_clip,  tr, gs.tmp_b);
-                        anim::blend_poses_l0(gs.tmp_a, gs.tmp_b, gs.nblend[i], gs.tmp_loco);
-                        anim::blend_poses_l0(gs.tmp_idle, gs.tmp_loco, mw, gs.tmp_out);
+                    if (gs.use_l01q) {
+                        anim::sample_pose_l01q(gs.walk_clip, tw, gs.tmp_a);
+                        anim::sample_pose_l01q(gs.run_clip,  tr, gs.tmp_b);
+                        anim::blend_poses_l01q(gs.tmp_a, gs.tmp_b, gs.nblend[i], gs.tmp_loco);
+                        anim::blend_poses_l01q(gs.tmp_idle, gs.tmp_loco, mw, gs.tmp_out);
                     } else {
                         anim::sample_pose_scalar(gs.walk_clip, tw, gs.tmp_a);
                         anim::sample_pose_scalar(gs.run_clip,  tr, gs.tmp_b);
@@ -886,10 +886,10 @@ int main(int argc, char** argv) {
         }
 
         // 2d. Crowd Forward Kinematics (31 joints x all active characters!)
-        if (gs.use_l0) anim::compute_fk_crowd_l0(gs.crowd_local, gs.walk_clip.parent, gs.crowd_world);
+        if (gs.use_l01q) anim::compute_fk_crowd_l01q(gs.crowd_local, gs.walk_clip.parent, gs.crowd_world);
         else           anim::compute_fk_crowd_scalar(gs.crowd_local, gs.walk_clip.parent, gs.crowd_world);
 
-        // 2e. L0 Analytical 2-Bone Arm IK (aims RightArm -> RightForeArm -> RightHand at target!)
+        // 2e. L01Q Analytical 2-Bone Arm IK (aims RightArm -> RightForeArm -> RightHand at target!)
         if (gs.j_rarm >= 0 && gs.j_rforearm >= 0 && gs.j_rhand >= 0) {
             const int stride = gs.crowd_world.char_stride;
             const std::size_t off_s = static_cast<std::size_t>(gs.j_rarm)     * static_cast<std::size_t>(stride);
@@ -918,18 +918,18 @@ int main(int argc, char** argv) {
                 }
             }
 
-            if (gs.use_l0) {
-                l0::run_soa<l0::SimdF32>(
+            if (gs.use_l01q) {
+                l01q::run_soa<l01q::SimdF32>(
                     siege::kArmIK2Bone, total_chars,
-                    l0::soa_fields(
-                        l0::soa_in<"sx">(gs.ik_sx.data()), l0::soa_in<"sy">(gs.ik_sy.data()), l0::soa_in<"sz">(gs.ik_sz.data()),
-                        l0::soa_in<"tx">(gs.ik_tx.data()), l0::soa_in<"ty">(gs.ik_ty.data()), l0::soa_in<"tz">(gs.ik_tz.data()),
-                        l0::soa_in<"l1">(gs.ik_l1.data()), l0::soa_in<"l2">(gs.ik_l2.data()), l0::soa_in<"w">(gs.ik_w.data()),
-                        l0::soa_in<"orig_ex">(gs.ik_ex.data()), l0::soa_in<"orig_ey">(gs.ik_ey.data()), l0::soa_in<"orig_ez">(gs.ik_ez.data()),
-                        l0::soa_in<"orig_hx">(gs.ik_hx.data()), l0::soa_in<"orig_hy">(gs.ik_hy.data()), l0::soa_in<"orig_hz">(gs.ik_hz.data())),
-                    l0::soa_fields(
-                        l0::soa_out<"ex">(gs.ik_ex.data()), l0::soa_out<"ey">(gs.ik_ey.data()), l0::soa_out<"ez">(gs.ik_ez.data()),
-                        l0::soa_out<"hx">(gs.ik_hx.data()), l0::soa_out<"hy">(gs.ik_hy.data()), l0::soa_out<"hz">(gs.ik_hz.data())));
+                    l01q::soa_fields(
+                        l01q::soa_in<"sx">(gs.ik_sx.data()), l01q::soa_in<"sy">(gs.ik_sy.data()), l01q::soa_in<"sz">(gs.ik_sz.data()),
+                        l01q::soa_in<"tx">(gs.ik_tx.data()), l01q::soa_in<"ty">(gs.ik_ty.data()), l01q::soa_in<"tz">(gs.ik_tz.data()),
+                        l01q::soa_in<"l1">(gs.ik_l1.data()), l01q::soa_in<"l2">(gs.ik_l2.data()), l01q::soa_in<"w">(gs.ik_w.data()),
+                        l01q::soa_in<"orig_ex">(gs.ik_ex.data()), l01q::soa_in<"orig_ey">(gs.ik_ey.data()), l01q::soa_in<"orig_ez">(gs.ik_ez.data()),
+                        l01q::soa_in<"orig_hx">(gs.ik_hx.data()), l01q::soa_in<"orig_hy">(gs.ik_hy.data()), l01q::soa_in<"orig_hz">(gs.ik_hz.data())),
+                    l01q::soa_fields(
+                        l01q::soa_out<"ex">(gs.ik_ex.data()), l01q::soa_out<"ey">(gs.ik_ey.data()), l01q::soa_out<"ez">(gs.ik_ez.data()),
+                        l01q::soa_out<"hx">(gs.ik_hx.data()), l01q::soa_out<"hy">(gs.ik_hy.data()), l01q::soa_out<"hz">(gs.ik_hz.data())));
             } else {
                 siege::arm_ik_2bone_scalar(
                     total_chars,
@@ -950,29 +950,29 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 2f. L0 3D Bullets & 3D Explosion/Bone-Shard Particles
-        if (gs.use_l0) {
-            l0::run_soa<l0::SimdF32>(
+        // 2f. L01Q 3D Bullets & 3D Explosion/Bone-Shard Particles
+        if (gs.use_l01q) {
+            l01q::run_soa<l01q::SimdF32>(
                 siege::kBullet3DStep, SiegeGame::kMaxBullets,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.bx.data()), l0::soa_in<"y">(gs.by.data()), l0::soa_in<"z">(gs.bz.data()),
-                    l0::soa_in<"vx">(gs.bvx.data()), l0::soa_in<"vy">(gs.bvy.data()), l0::soa_in<"vz">(gs.bvz.data()),
-                    l0::soa_in<"life">(gs.blife.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.bx.data()), l0::soa_out<"y">(gs.by.data()), l0::soa_out<"z">(gs.bz.data()),
-                    l0::soa_out<"life">(gs.blife.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.bx.data()), l01q::soa_in<"y">(gs.by.data()), l01q::soa_in<"z">(gs.bz.data()),
+                    l01q::soa_in<"vx">(gs.bvx.data()), l01q::soa_in<"vy">(gs.bvy.data()), l01q::soa_in<"vz">(gs.bvz.data()),
+                    l01q::soa_in<"life">(gs.blife.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.bx.data()), l01q::soa_out<"y">(gs.by.data()), l01q::soa_out<"z">(gs.bz.data()),
+                    l01q::soa_out<"life">(gs.blife.data())),
                 dt);
 
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 siege::kParticle3DStep, SiegeGame::kMaxParticles,
-                l0::soa_fields(
-                    l0::soa_in<"x">(gs.ptx.data()), l0::soa_in<"y">(gs.pty.data()), l0::soa_in<"z">(gs.ptz.data()),
-                    l0::soa_in<"vx">(gs.ptvx.data()), l0::soa_in<"vy">(gs.ptvy.data()), l0::soa_in<"vz">(gs.ptvz.data()),
-                    l0::soa_in<"life">(gs.ptlife.data())),
-                l0::soa_fields(
-                    l0::soa_out<"x">(gs.ptx.data()), l0::soa_out<"y">(gs.pty.data()), l0::soa_out<"z">(gs.ptz.data()),
-                    l0::soa_out<"vx">(gs.ptvx.data()), l0::soa_out<"vy">(gs.ptvy.data()), l0::soa_out<"vz">(gs.ptvz.data()),
-                    l0::soa_out<"life">(gs.ptlife.data())),
+                l01q::soa_fields(
+                    l01q::soa_in<"x">(gs.ptx.data()), l01q::soa_in<"y">(gs.pty.data()), l01q::soa_in<"z">(gs.ptz.data()),
+                    l01q::soa_in<"vx">(gs.ptvx.data()), l01q::soa_in<"vy">(gs.ptvy.data()), l01q::soa_in<"vz">(gs.ptvz.data()),
+                    l01q::soa_in<"life">(gs.ptlife.data())),
+                l01q::soa_fields(
+                    l01q::soa_out<"x">(gs.ptx.data()), l01q::soa_out<"y">(gs.pty.data()), l01q::soa_out<"z">(gs.ptz.data()),
+                    l01q::soa_out<"vx">(gs.ptvx.data()), l01q::soa_out<"vy">(gs.ptvy.data()), l01q::soa_out<"vz">(gs.ptvz.data()),
+                    l01q::soa_out<"life">(gs.ptlife.data())),
                 dt);
         } else {
             siege::bullet3d_step_scalar(
@@ -1108,7 +1108,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional live L0 Flow-Field visualization (F key)
+        // Optional live L01Q Flow-Field visualization (F key)
         if (gs.show_flow) {
             glLineWidth(1.5f);
             glBegin(GL_LINES);
@@ -1186,8 +1186,8 @@ int main(int argc, char** argv) {
             fps_accum = 0.0;
             fps_frames = 0;
             std::snprintf(title_buf, sizeof(title_buf),
-                          "L0 Skeleton Siege | [%s] | sim=%.2f ms | %.0f FPS | NPCs=%d | kills=%d | breaches=%d | HP=%.0f | [V]cam [F]flow [B]sim",
-                          gs.use_l0 ? "L0 AVX2 f32" : "SCALAR C++",
+                          "L01Q Skeleton Siege | [%s] | sim=%.2f ms | %.0f FPS | NPCs=%d | kills=%d | breaches=%d | HP=%.0f | [V]cam [F]flow [B]sim",
+                          gs.use_l01q ? "L01Q AVX2 f32" : "SCALAR C++",
                           smooth_sim_ms, display_fps, gs.active_npcs, gs.kills, gs.barricades_broken, gs.p_hp);
             glfwSetWindowTitle(win, title_buf);
         }

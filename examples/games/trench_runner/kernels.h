@@ -1,18 +1,18 @@
 #pragma once
 
-#include <l0/l0.h>
-#include <l0/batch.h>
+#include <l01q/l01q.h>
+#include <l01q/batch.h>
 
 #include <cmath>
 
 namespace trench {
 
 // =============================================================================
-// Consteval-compiled L0 CPU 3D SDF Raymarcher (18 unrolled steps, 0 branches!)
-// Runs 8 pixels simultaneously in AVX2 SimdF32 via l0::run_soa<l0::SimdF32>.
+// Consteval-compiled L01Q CPU 3D SDF Raymarcher (18 unrolled steps, 0 branches!)
+// Runs 8 pixels simultaneously in AVX2 SimdF32 via l01q::run_soa<l01q::SimdF32>.
 // =============================================================================
 
-constexpr auto kRaymarchPixel = l0::compile<R"(
+constexpr auto kRaymarchPixel = l01q::compile<R"(
     fn raymarch_pixel(
         ray: in_rec,
         cx: f64, cy: f64, cz: f64,
@@ -81,7 +81,7 @@ constexpr auto kRaymarchPixel = l0::compile<R"(
     }
 )">();
 
-static_assert(l0::audit(kRaymarchPixel).branches == 0 && l0::audit(kRaymarchPixel).idivs == 0);
+static_assert(l01q::audit(kRaymarchPixel).branches == 0 && l01q::audit(kRaymarchPixel).idivs == 0);
 
 /// Exact matching SDF in C++ for ship & bolt collision detection.
 inline float trench_sdf_scalar(float px, float py, float pz) noexcept {

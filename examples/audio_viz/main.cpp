@@ -1,8 +1,8 @@
 #include "audio.h"
 #include "kernels.h"
 
-#include <l0/l0.h>
-#include <l0/runtime.h>
+#include <l01q/l01q.h>
+#include <l01q/runtime.h>
 
 #include <GLFW/glfw3.h>
 #include <GL/gl.h>
@@ -104,20 +104,20 @@ struct AudioVizApp {
     int track_idx = 0;
     int kernel_idx = 0;
 
-    // Live-compiled L0 visualizer kernel + hot-reload watcher state
-    l0::RuntimeProgram active_prog{};
+    // Live-compiled L01Q visualizer kernel + hot-reload watcher state
+    l01q::RuntimeProgram active_prog{};
     bool has_prog = false;
     std::filesystem::file_time_type last_mtime{};
     double next_watch_t = 0.0;
     float reload_flash = 0.0f;
     std::string status_msg = "OK";
 
-    // 64-band L0 AVX2 Goertzel spectrum arrays
+    // 64-band L01Q AVX2 Goertzel spectrum arrays
     std::array<float, kBands> coeff{}, norm{}, s1{}, s2{}, raw_mag{}, smooth_mag{}, peak_mag{}, flux_mag{};
     std::array<float, boids::AudioEngine::kWindowSize> win_buf{};
     float bass_e = 0.0f, time_sec = 0.0f;
 
-    // Evaluated per-band geometry & color outputs from the live .l0 kernel:
+    // Evaluated per-band geometry & color outputs from the live .l01q kernel:
     // (x0, y0, x1, y1, thick, r, g, b)
     std::array<float, kBands> out_x0{}, out_y0{}, out_x1{}, out_y1{}, out_thick{}, out_r{}, out_g{}, out_b{};
 
@@ -145,17 +145,17 @@ struct AudioVizApp {
         fs::path bin_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
         if (ec || bin_dir.empty()) bin_dir = fs::weakly_canonical(argv0 ? argv0 : ".", ec).parent_path();
 
-        // 1. Scan .l0 visualizer kernels (prefer source dir so editing in CLion hot-reloads immediately!)
+        // 1. Scan .l01q visualizer kernels (prefer source dir so editing in CLion hot-reloads immediately!)
         std::vector<fs::path> kdirs;
-#ifdef L0_VIZ_SOURCE_KERNELS_DIR
-        kdirs.emplace_back(L0_VIZ_SOURCE_KERNELS_DIR);
+#ifdef L01Q_VIZ_SOURCE_KERNELS_DIR
+        kdirs.emplace_back(L01Q_VIZ_SOURCE_KERNELS_DIR);
 #endif
         kdirs.push_back(bin_dir / "kernels");
         for (const auto& dir : kdirs) {
             if (!fs::is_directory(dir, ec) || ec) continue;
             std::vector<fs::path> files;
             for (const auto& e : fs::directory_iterator(dir, ec)) {
-                if (e.is_regular_file(ec) && e.path().extension() == ".l0") files.push_back(e.path());
+                if (e.is_regular_file(ec) && e.path().extension() == ".l01q") files.push_back(e.path());
             }
             if (!files.empty()) {
                 std::sort(files.begin(), files.end());
@@ -167,8 +167,8 @@ struct AudioVizApp {
         // 2. Scan MP3 tracks (reuse boids_symphony assets + optional CLI track + built-in synth)
         if (!cli_track.empty()) tracks.push_back({fs::path(cli_track).filename().string(), cli_track});
         std::vector<fs::path> adirs;
-#ifdef L0_VIZ_SOURCE_AUDIO_DIR
-        adirs.emplace_back(L0_VIZ_SOURCE_AUDIO_DIR);
+#ifdef L01Q_VIZ_SOURCE_AUDIO_DIR
+        adirs.emplace_back(L01Q_VIZ_SOURCE_AUDIO_DIR);
 #endif
         adirs.push_back(bin_dir / "../games/boids_symphony/assets");
         for (const auto& dir : adirs) {
@@ -202,7 +202,7 @@ struct AudioVizApp {
         ss << ifs.rdbuf();
         const std::string src = ss.str();
 
-        auto res = l0::compile_runtime(src);
+        auto res = l01q::compile_runtime(src);
         if (!res) {
             char eb[160];
             std::snprintf(eb, sizeof(eb), "L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -252,19 +252,19 @@ struct AudioVizApp {
         s1.fill(0.0f);
         s2.fill(0.0f);
 
-        // 64 bands in 8-wide AVX2 SimdF32 via L0 kAudioGoertzelStep & kAudioGoertzelMag!
+        // 64 bands in 8-wide AVX2 SimdF32 via L01Q kAudioGoertzelStep & kAudioGoertzelMag!
         for (int i = 0; i < boids::AudioEngine::kWindowSize; ++i) {
-            l0::run_soa<l0::SimdF32>(
+            l01q::run_soa<l01q::SimdF32>(
                 boids::kAudioGoertzelStep, kBands,
-                l0::soa_fields(l0::soa_in<"coeff">(coeff.data()), l0::soa_in<"s1">(s1.data()), l0::soa_in<"s2">(s2.data())),
-                l0::soa_fields(l0::soa_out<"s1">(s1.data()), l0::soa_out<"s2">(s2.data())),
+                l01q::soa_fields(l01q::soa_in<"coeff">(coeff.data()), l01q::soa_in<"s1">(s1.data()), l01q::soa_in<"s2">(s2.data())),
+                l01q::soa_fields(l01q::soa_out<"s1">(s1.data()), l01q::soa_out<"s2">(s2.data())),
                 win_buf[i]);
         }
-        l0::run_soa<l0::SimdF32>(
+        l01q::run_soa<l01q::SimdF32>(
             boids::kAudioGoertzelMag, kBands,
-            l0::soa_fields(l0::soa_in<"coeff">(coeff.data()), l0::soa_in<"s1">(s1.data()),
-                           l0::soa_in<"s2">(s2.data()), l0::soa_in<"norm">(norm.data())),
-            l0::soa_fields(l0::soa_out<"mag">(raw_mag.data())));
+            l01q::soa_fields(l01q::soa_in<"coeff">(coeff.data()), l01q::soa_in<"s1">(s1.data()),
+                           l01q::soa_in<"s2">(s2.data()), l01q::soa_in<"norm">(norm.data())),
+            l01q::soa_fields(l01q::soa_out<"mag">(raw_mag.data())));
 
         const float alpha_down = std::clamp(1.0f - smooth_amt, 0.05f, 0.90f);
         const float alpha_up   = std::min(1.0f, alpha_down * 2.4f);
@@ -418,7 +418,7 @@ struct AudioVizApp {
         }
         glEnd();
 
-        // Render all 64 segments directly from the live .l0 kernel outputs:
+        // Render all 64 segments directly from the live .l01q kernel outputs:
         // (x0, y0) -> (x1, y1) with half-width `thick` and color (r, g, b).
         glBegin(GL_QUADS);
         for (int b = 0; b < kBands; ++b) {
@@ -476,7 +476,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    GLFWwindow* win = glfwCreateWindow(1280, 760, "L0 Live Audio Visualizer", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1280, 760, "L01Q Live Audio Visualizer", nullptr, nullptr);
     if (!win) {
         glfwTerminate();
         return EXIT_FAILURE;
@@ -517,9 +517,9 @@ int main(int argc, char** argv) {
         if (a->dragging_slider >= 0) a->update_drag(w, mx);
     });
 
-    std::cout << "=== L0 Live-Coded Audio Spectrum Visualizer (64-band AVX2 Goertzel + Hot-Reload .l0) ===\n"
+    std::cout << "=== L01Q Live-Coded Audio Spectrum Visualizer (64-band AVX2 Goertzel + Hot-Reload .l01q) ===\n"
               << "  Press SHIFT to open the compact slider UI (choose kernel/track or click EDIT)\n"
-              << "  Edit & save any .l0 file in examples/audio_viz/kernels/ for instant hot-reload!\n";
+              << "  Edit & save any .l01q file in examples/audio_viz/kernels/ for instant hot-reload!\n";
 
     double prev_t = glfwGetTime();
     char title_buf[256];
@@ -531,16 +531,16 @@ int main(int argc, char** argv) {
         app.time_sec += dt;
         app.reload_flash = std::max(0.0f, app.reload_flash - dt);
 
-        // Hot-reload watcher: poll active .l0 file every 0.25s
+        // Hot-reload watcher: poll active .l01q file every 0.25s
         if (now >= app.next_watch_t) {
             app.next_watch_t = now + 0.25;
             app.load_kernel(app.kernel_idx, false);
         }
 
-        // 1. 64-band L0 AVX2 Goertzel spectrum analysis
+        // 1. 64-band L01Q AVX2 Goertzel spectrum analysis
         app.update_spectrum(dt);
 
-        // 2. Evaluate the live-compiled .l0 visualizer kernel across all 64 bands
+        // 2. Evaluate the live-compiled .l01q visualizer kernel across all 64 bands
         app.eval_active_kernel();
 
         // 3. Render
@@ -565,7 +565,7 @@ int main(int argc, char** argv) {
         const char* kname = app.kernels.empty() ? "none" : app.kernels[static_cast<std::size_t>(app.kernel_idx)].label.c_str();
         const char* tname = app.tracks.empty()  ? "Synth" : app.tracks[static_cast<std::size_t>(app.track_idx)].label.c_str();
         std::snprintf(title_buf, sizeof(title_buf),
-                      "L0 Audio Viz | %s [%s] | %s | [Shift] UI & Edit",
+                      "L01Q Audio Viz | %s [%s] | %s | [Shift] UI & Edit",
                       kname, app.status_msg.c_str(), tname);
         glfwSetWindowTitle(win, title_buf);
 

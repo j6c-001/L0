@@ -1,12 +1,12 @@
 // Native 2-Core Pinned 8-Stop Nasdaq ITCH 5.0 Trading Pipeline Benchmark
-// Compares L0 (consteval magic-div, CRC32 open-addressed map, flat pool book,
+// Compares L01Q (consteval magic-div, CRC32 open-addressed map, flat pool book,
 // SPSC ring, 0-branch strategy+risk, fused-checksum FIX) against a Naive C++
 // baseline (runtime div, std::unordered_map, std::map/std::list book, mutex queue).
 
 #include "itch_core.h"
 
-#include <l0/bench.h>
-#include <l0/thread.h>
+#include <l01q/bench.h>
+#include <l01q/thread.h>
 
 #include <atomic>
 #include <cmath>
@@ -114,7 +114,7 @@ struct NaiveBook {
     }
 };
 
-// Naive branching strategy + risk check (for direct comparison against L0)
+// Naive branching strategy + risk check (for direct comparison against L01Q)
 [[gnu::noinline]] int naive_strategy_risk(
     double bid_t, double bid_q, double ask_t, double ask_q,
     double pos, double max_pos, double max_qty, double max_notional,
@@ -141,73 +141,73 @@ struct NaiveBook {
 
 int main() {
     std::cout << "====================================================================\n";
-    std::cout << "  L0 8-Stop Nasdaq ITCH 5.0 Trading Pipeline (L0 vs Naive C++)\n";
-    std::cout << "  Audit kPriceToTicks : branches=" << l0::audit(itch::kPriceToTicks).branches
-              << " idivs=" << l0::audit(itch::kPriceToTicks).idivs
-              << " magic_divs=" << l0::audit(itch::kPriceToTicks).magic_divs << "\n";
-    std::cout << "  Audit kStrategyRisk : branches=" << l0::audit(itch::kStrategyRisk).branches
-              << " idivs=" << l0::audit(itch::kStrategyRisk).idivs
-              << " selects=" << l0::audit(itch::kStrategyRisk).selects << "\n";
+    std::cout << "  L01Q 8-Stop Nasdaq ITCH 5.0 Trading Pipeline (L01Q vs Naive C++)\n";
+    std::cout << "  Audit kPriceToTicks : branches=" << l01q::audit(itch::kPriceToTicks).branches
+              << " idivs=" << l01q::audit(itch::kPriceToTicks).idivs
+              << " magic_divs=" << l01q::audit(itch::kPriceToTicks).magic_divs << "\n";
+    std::cout << "  Audit kStrategyRisk : branches=" << l01q::audit(itch::kStrategyRisk).branches
+              << " idivs=" << l01q::audit(itch::kStrategyRisk).idivs
+              << " selects=" << l01q::audit(itch::kStrategyRisk).selects << "\n";
     std::cout << "====================================================================\n\n";
 
     auto pkts = make_itch_stream(kPackets);
 
     // -------------------------------------------------------------------------
-    // 1. Per-Stop Microbenchmarks (L0 vs Naive C++)
+    // 1. Per-Stop Microbenchmarks (L01Q vs Naive C++)
     // -------------------------------------------------------------------------
-    itch::SymbolTable l0_syms;
-    l0_syms.init();
+    itch::SymbolTable l01q_syms;
+    l01q_syms.init();
     std::unordered_map<std::string, uint32_t> naive_syms;
     for (uint32_t i = 0; i < itch::kNumInstruments; ++i) {
         naive_syms.emplace(std::string(reinterpret_cast<const char*>(itch::kSymbols[i].bytes.data()), 8), i);
     }
 
-    std::array<itch::FlatOrderBook, itch::kNumInstruments> l0_books{};
+    std::array<itch::FlatOrderBook, itch::kNumInstruments> l01q_books{};
     std::array<NaiveBook, itch::kNumInstruments> naive_books{};
-    for (std::size_t i = 0; i < itch::kNumInstruments; ++i) l0_books[i].reset(itch::kBaseTicks[i]);
+    for (std::size_t i = 0; i < itch::kNumInstruments; ++i) l01q_books[i].reset(itch::kBaseTicks[i]);
 
-    std::vector<uint64_t> l0_s3, l0_s4, l0_s5, l0_s8, l0_bs;
+    std::vector<uint64_t> l01q_s3, l01q_s4, l01q_s5, l01q_s8, l01q_bs;
     std::vector<uint64_t> nv_s3, nv_s4, nv_s5, nv_s8, nv_bs;
-    l0_s3.reserve(kPackets); l0_s4.reserve(kPackets); l0_s5.reserve(kPackets); l0_s8.reserve(kPackets); l0_bs.reserve(kPackets);
+    l01q_s3.reserve(kPackets); l01q_s4.reserve(kPackets); l01q_s5.reserve(kPackets); l01q_s8.reserve(kPackets); l01q_bs.reserve(kPackets);
     nv_s3.reserve(kPackets); nv_s4.reserve(kPackets); nv_s5.reserve(kPackets); nv_s8.reserve(kPackets); nv_bs.reserve(kPackets);
 
     volatile uint64_t runtime_tick_div = 100;
     std::array<uint8_t, 128> fix_buf{};
-    uint64_t l0_orders = 0, nv_orders = 0;
+    uint64_t l01q_orders = 0, nv_orders = 0;
 
-    l0::thread::pin_current_thread(0);
+    l01q::thread::pin_current_thread(0);
 
     for (std::size_t i = 0; i < kPackets; ++i) {
         const auto& p = pkts[i];
         itch::DecodedMsg m{};
 
         // Stop 3: Decode + price-to-ticks
-        uint64_t t0 = l0::rdtsc_start();
+        uint64_t t0 = l01q::rdtsc_start();
         itch::decode_itch(p.bytes.data(), p.len, m);
         uint64_t ticks = itch::kPriceToTicks(static_cast<uint64_t>(m.price4));
-        l0::do_not_optimize(ticks);
-        uint64_t t1 = l0::rdtsc_end();
-        l0_s3.push_back(t1 - t0);
+        l01q::do_not_optimize(ticks);
+        uint64_t t1 = l01q::rdtsc_end();
+        l01q_s3.push_back(t1 - t0);
 
         // Stop 4: CRC32 open-addressed symbol lookup
         uint32_t inst = 0;
-        t0 = l0::rdtsc_start();
-        bool ok = l0_syms.lookup(m.stock, inst);
-        l0::do_not_optimize(ok);
-        t1 = l0::rdtsc_end();
-        l0_s4.push_back(t1 - t0);
+        t0 = l01q::rdtsc_start();
+        bool ok = l01q_syms.lookup(m.stock, inst);
+        l01q::do_not_optimize(ok);
+        t1 = l01q::rdtsc_end();
+        l01q_s4.push_back(t1 - t0);
 
         // Stop 5: Flat pool order book update + BBO snapshot
         itch::BookBBO bbo{};
-        t0 = l0::rdtsc_start();
-        l0_books[inst].add_order(m.order_ref, static_cast<uint16_t>(inst), m.side, m.shares, static_cast<uint32_t>(ticks));
-        l0_books[inst].snapshot_bbo(inst, bbo);
-        l0::do_not_optimize(bbo.best_bid_ticks);
-        t1 = l0::rdtsc_end();
-        l0_s5.push_back(t1 - t0);
+        t0 = l01q::rdtsc_start();
+        l01q_books[inst].add_order(m.order_ref, static_cast<uint16_t>(inst), m.side, m.shares, static_cast<uint32_t>(ticks));
+        l01q_books[inst].snapshot_bbo(inst, bbo);
+        l01q::do_not_optimize(bbo.best_bid_ticks);
+        t1 = l01q::rdtsc_end();
+        l01q_s5.push_back(t1 - t0);
 
-        // Stop 8: L0 branchless strategy + pre-trade risk + FIX encode
-        t0 = l0::rdtsc_start();
+        // Stop 8: L01Q branchless strategy + pre-trade risk + FIX encode
+        t0 = l01q::rdtsc_start();
         auto [side, qty, px, rej] = itch::kStrategyRisk(
             static_cast<double>(bbo.best_bid_ticks), static_cast<double>(bbo.best_bid_qty),
             static_cast<double>(bbo.best_ask_ticks), static_cast<double>(bbo.best_ask_qty),
@@ -217,23 +217,23 @@ int main() {
             std::size_t flen = itch::encode_fix_new_order(
                 fix_buf, i + 1, m.stock, side < 1.5 ? '1' : '2',
                 static_cast<uint32_t>(qty), static_cast<uint32_t>(px));
-            l0::do_not_optimize(flen);
-            ++l0_orders;
+            l01q::do_not_optimize(flen);
+            ++l01q_orders;
         }
-        t1 = l0::rdtsc_end();
-        l0_s8.push_back(t1 - t0);
+        t1 = l01q::rdtsc_end();
+        l01q_s8.push_back(t1 - t0);
 
-        // Quant Stop 8b: L0 consteval Black-Scholes + Greeks (0 branches)
+        // Quant Stop 8b: L01Q consteval Black-Scholes + Greeks (0 branches)
         const double spot = static_cast<double>(ticks) * 0.01;
         const double strike = static_cast<double>(itch::kBaseTicks[inst]) * 0.01;
-        t0 = l0::rdtsc_start();
+        t0 = l01q::rdtsc_start();
         auto [cpx, cdel, cgam, cveg] = itch::kBlackScholesGreeks(spot, strike, 30.0 / 365.0, 0.045, 0.38);
-        l0::do_not_optimize(cpx);
-        l0::do_not_optimize(cdel);
-        l0::do_not_optimize(cgam);
-        l0::do_not_optimize(cveg);
-        t1 = l0::rdtsc_end();
-        l0_bs.push_back(t1 - t0);
+        l01q::do_not_optimize(cpx);
+        l01q::do_not_optimize(cdel);
+        l01q::do_not_optimize(cgam);
+        l01q::do_not_optimize(cveg);
+        t1 = l01q::rdtsc_end();
+        l01q_bs.push_back(t1 - t0);
     }
 
     for (std::size_t i = 0; i < kPackets; ++i) {
@@ -241,34 +241,34 @@ int main() {
         itch::DecodedMsg m{};
 
         // Naive Stop 3: Decode + runtime division
-        uint64_t t0 = l0::rdtsc_start();
+        uint64_t t0 = l01q::rdtsc_start();
         itch::decode_itch(p.bytes.data(), p.len, m);
         uint64_t ticks = static_cast<uint64_t>(m.price4) / runtime_tick_div;
-        l0::do_not_optimize(ticks);
-        uint64_t t1 = l0::rdtsc_end();
+        l01q::do_not_optimize(ticks);
+        uint64_t t1 = l01q::rdtsc_end();
         nv_s3.push_back(t1 - t0);
 
         // Naive Stop 4: std::unordered_map<std::string, uint32_t>
         uint32_t inst = 0;
-        t0 = l0::rdtsc_start();
+        t0 = l01q::rdtsc_start();
         std::string key(reinterpret_cast<const char*>(m.stock.bytes.data()), 8);
         auto it = naive_syms.find(key);
         if (it != naive_syms.end()) inst = it->second;
-        l0::do_not_optimize(inst);
-        t1 = l0::rdtsc_end();
+        l01q::do_not_optimize(inst);
+        t1 = l01q::rdtsc_end();
         nv_s4.push_back(t1 - t0);
 
         // Naive Stop 5: std::map + std::list book
         itch::BookBBO bbo{};
-        t0 = l0::rdtsc_start();
+        t0 = l01q::rdtsc_start();
         naive_books[inst].add(m.order_ref, m.side, m.shares, static_cast<uint32_t>(ticks));
         naive_books[inst].snapshot(inst, bbo);
-        l0::do_not_optimize(bbo.best_bid_ticks);
-        t1 = l0::rdtsc_end();
+        l01q::do_not_optimize(bbo.best_bid_ticks);
+        t1 = l01q::rdtsc_end();
         nv_s5.push_back(t1 - t0);
 
         // Naive Stop 8: branching strategy + risk + snprintf FIX
-        t0 = l0::rdtsc_start();
+        t0 = l01q::rdtsc_start();
         double side = 0, qty = 0, px = 0;
         if (naive_strategy_risk(
                 static_cast<double>(bbo.best_bid_ticks), static_cast<double>(bbo.best_bid_qty),
@@ -279,16 +279,16 @@ int main() {
                 i + 1, reinterpret_cast<const char*>(m.stock.bytes.data()),
                 side < 1.5 ? '1' : '2', static_cast<unsigned>(qty),
                 static_cast<unsigned>(px) / 100U, static_cast<unsigned>(px) % 100U);
-            l0::do_not_optimize(flen);
+            l01q::do_not_optimize(flen);
             ++nv_orders;
         }
-        t1 = l0::rdtsc_end();
+        t1 = l01q::rdtsc_end();
         nv_s8.push_back(t1 - t0);
 
         // Naive libm Black-Scholes + Greeks
         const double spot = static_cast<double>(ticks) * 0.01;
         const double strike = static_cast<double>(itch::kBaseTicks[inst]) * 0.01;
-        t0 = l0::rdtsc_start();
+        t0 = l01q::rdtsc_start();
         const double T = 30.0 / 365.0, r = 0.045, sig = 0.38;
         const double sqT = std::sqrt(T);
         const double ssqT = sig * sqT;
@@ -299,27 +299,27 @@ int main() {
         double cpx = std::max(spot * nd1 - strike * std::exp(-r * T) * nd2, 0.0);
         const double pdf = std::exp(-0.5 * d1 * d1) * 0.3989422804014327;
         double cdel = nd1, cgam = pdf / (spot * ssqT), cveg = spot * pdf * sqT * 0.01;
-        l0::do_not_optimize(cpx);
-        l0::do_not_optimize(cdel);
-        l0::do_not_optimize(cgam);
-        l0::do_not_optimize(cveg);
-        t1 = l0::rdtsc_end();
+        l01q::do_not_optimize(cpx);
+        l01q::do_not_optimize(cdel);
+        l01q::do_not_optimize(cgam);
+        l01q::do_not_optimize(cveg);
+        t1 = l01q::rdtsc_end();
         nv_bs.push_back(t1 - t0);
     }
 
     // -------------------------------------------------------------------------
     // 2. Stop 7 + End-to-End 2-Core Pinned Pipeline (Core 0 -> SpscRing -> Core 1)
     // -------------------------------------------------------------------------
-    for (std::size_t i = 0; i < itch::kNumInstruments; ++i) l0_books[i].reset(itch::kBaseTicks[i]);
+    for (std::size_t i = 0; i < itch::kNumInstruments; ++i) l01q_books[i].reset(itch::kBaseTicks[i]);
 
-    l0::Ring<itch::BookBBO, 1024> ring{};
+    l01q::Ring<itch::BookBBO, 1024> ring{};
     std::vector<uint64_t> e2e_cycles;
     e2e_cycles.reserve(kPackets);
     std::atomic<bool> ready{false};
     uint64_t pipe_orders = 0;
 
     std::thread consumer([&]() {
-        l0::thread::pin_current_thread(1);
+        l01q::thread::pin_current_thread(1);
         ready.store(true, std::memory_order_release);
         std::array<uint8_t, 128> out_fix{};
         std::size_t got = 0;
@@ -335,33 +335,33 @@ int main() {
                     std::size_t flen = itch::encode_fix_new_order(
                         out_fix, bbo.seq, itch::kSymbols[bbo.inst_idx], side < 1.5 ? '1' : '2',
                         static_cast<uint32_t>(qty), static_cast<uint32_t>(px));
-                    l0::do_not_optimize(flen);
+                    l01q::do_not_optimize(flen);
                     ++pipe_orders;
                 }
-                const uint64_t done_tsc = l0::rdtsc_end();
+                const uint64_t done_tsc = l01q::rdtsc_end();
                 e2e_cycles.push_back(done_tsc - bbo.rx_tsc);
                 ++got;
             } else {
-                l0::cpu_pause();
+                l01q::cpu_pause();
             }
         }
     });
 
-    while (!ready.load(std::memory_order_acquire)) l0::cpu_pause();
+    while (!ready.load(std::memory_order_acquire)) l01q::cpu_pause();
     for (std::size_t i = 0; i < kPackets; ++i) {
         const auto& p = pkts[i];
-        const uint64_t rx = l0::rdtsc_start();
+        const uint64_t rx = l01q::rdtsc_start();
         itch::DecodedMsg m{};
         itch::decode_itch(p.bytes.data(), p.len, m);
         const uint64_t ticks = itch::kPriceToTicks(static_cast<uint64_t>(m.price4));
         uint32_t inst = 0;
-        l0_syms.lookup(m.stock, inst);
-        l0_books[inst].add_order(m.order_ref, static_cast<uint16_t>(inst), m.side, m.shares, static_cast<uint32_t>(ticks));
+        l01q_syms.lookup(m.stock, inst);
+        l01q_books[inst].add_order(m.order_ref, static_cast<uint16_t>(inst), m.side, m.shares, static_cast<uint32_t>(ticks));
         itch::BookBBO bbo{};
-        l0_books[inst].snapshot_bbo(inst, bbo);
+        l01q_books[inst].snapshot_bbo(inst, bbo);
         bbo.rx_tsc = rx;
         bbo.seq = i + 1;
-        while (!ring.try_push(bbo)) l0::cpu_pause();
+        while (!ring.try_push(bbo)) l01q::cpu_pause();
     }
     consumer.join();
 
@@ -372,7 +372,7 @@ int main() {
     nv_e2e_cycles.reserve(kPackets);
     ready.store(false, std::memory_order_relaxed);
     std::thread nv_consumer([&]() {
-        l0::thread::pin_current_thread(1);
+        l01q::thread::pin_current_thread(1);
         ready.store(true, std::memory_order_release);
         std::size_t got = 0;
         while (got < kPackets) {
@@ -383,16 +383,16 @@ int main() {
                 if (!q_naive.empty()) { bbo = q_naive.front(); q_naive.pop(); has = true; }
             }
             if (has) {
-                const uint64_t done_tsc = l0::rdtsc_end();
+                const uint64_t done_tsc = l01q::rdtsc_end();
                 nv_e2e_cycles.push_back(done_tsc - bbo.rx_tsc);
                 ++got;
             }
         }
     });
-    while (!ready.load(std::memory_order_acquire)) l0::cpu_pause();
+    while (!ready.load(std::memory_order_acquire)) l01q::cpu_pause();
     for (std::size_t i = 0; i < kPackets; ++i) {
         itch::BookBBO bbo{};
-        bbo.rx_tsc = l0::rdtsc_start();
+        bbo.rx_tsc = l01q::rdtsc_start();
         bbo.seq = i + 1;
         std::lock_guard<std::mutex> lk(q_mtx);
         q_naive.push(bbo);
@@ -405,16 +405,16 @@ int main() {
                     label, l0s.p50, l0s.p99, nvs.p50, nvs.p99, speedup);
     };
 
-    std::printf("  %-34s | %-15s | %-15s | Speedup\n", "Stop (cycles: p50 / p99)", "L0", "Naive C++");
+    std::printf("  %-34s | %-15s | %-15s | Speedup\n", "Stop (cycles: p50 / p99)", "L01Q", "Naive C++");
     std::printf("  -----------------------------------+-----------------+-----------------+--------\n");
-    print_row("Stop 3: ITCH Decode + Price->Ticks", summarize(l0_s3), summarize(nv_s3));
-    print_row("Stop 4: Symbol -> Book Index",       summarize(l0_s4), summarize(nv_s4));
-    print_row("Stop 5: Order Book Update + BBO",    summarize(l0_s5), summarize(nv_s5));
-    print_row("Stop 8: Risk + Strategy + FIX Out",  summarize(l0_s8), summarize(nv_s8));
-    print_row("Stop 8b: BS Call + Greeks (Quant)",  summarize(l0_bs), summarize(nv_bs));
+    print_row("Stop 3: ITCH Decode + Price->Ticks", summarize(l01q_s3), summarize(nv_s3));
+    print_row("Stop 4: Symbol -> Book Index",       summarize(l01q_s4), summarize(nv_s4));
+    print_row("Stop 5: Order Book Update + BBO",    summarize(l01q_s5), summarize(nv_s5));
+    print_row("Stop 8: Risk + Strategy + FIX Out",  summarize(l01q_s8), summarize(nv_s8));
+    print_row("Stop 8b: BS Call + Greeks (Quant)",  summarize(l01q_bs), summarize(nv_bs));
     print_row("Stop 7+E2E: Core0->Core1 Pipeline",  summarize(e2e_cycles), summarize(nv_e2e_cycles));
 
-    std::cout << "\n  Orders fired: L0=" << l0_orders
+    std::cout << "\n  Orders fired: L01Q=" << l01q_orders
               << "  Naive=" << nv_orders
               << "  2-Core Pipeline=" << pipe_orders << "\n";
     return 0;

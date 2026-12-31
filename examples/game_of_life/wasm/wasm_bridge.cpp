@@ -1,9 +1,9 @@
-// WebAssembly Bridge for L0 High-Throughput 64-Cell SWAR Game of Life
-// Runs 512x256 (131,072 cells) at 64 cells/call using L0 consteval bitwise kernels
-// or a live-edited .l0 rule compiled via l0::compile_runtime() into an 18-bit SWAR rule mask.
+// WebAssembly Bridge for L01Q High-Throughput 64-Cell SWAR Game of Life
+// Runs 512x256 (131,072 cells) at 64 cells/call using L01Q consteval bitwise kernels
+// or a live-edited .l01q rule compiled via l01q::compile_runtime() into an 18-bit SWAR rule mask.
 
 #include "../life_core.h"
-#include <l0/runtime.h>
+#include <l01q/runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -14,9 +14,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
@@ -35,18 +35,18 @@ void reset_trails() noexcept {
 
 } // namespace
 
-L0_EXPORT int life_width()  { return kW; }
-L0_EXPORT int life_height() { return kH; }
-L0_EXPORT uint64_t life_generation() { return g_grid.generation; }
-L0_EXPORT uint32_t life_popcount() { return static_cast<uint32_t>(g_grid.popcount()); }
-L0_EXPORT const char* life_default_rule() { return life::kDefaultCustomRuleSrc; }
+L01Q_EXPORT int life_width()  { return kW; }
+L01Q_EXPORT int life_height() { return kH; }
+L01Q_EXPORT uint64_t life_generation() { return g_grid.generation; }
+L01Q_EXPORT uint32_t life_popcount() { return static_cast<uint32_t>(g_grid.popcount()); }
+L01Q_EXPORT const char* life_default_rule() { return life::kDefaultCustomRuleSrc; }
 
-L0_EXPORT void life_clear() {
+L01Q_EXPORT void life_clear() {
     g_grid.clear();
     reset_trails();
 }
 
-L0_EXPORT void life_seed_preset(int preset) {
+L01Q_EXPORT void life_seed_preset(int preset) {
     reset_trails();
     if (preset == 0) {
         // Classic showcase: 2 Gosper Glider Guns + Pulsar + R-Pentomino
@@ -76,7 +76,7 @@ L0_EXPORT void life_seed_preset(int preset) {
 
 /// Stamp a pattern or paint a brush at grid coordinates (x, y).
 /// tool: 0=Brush(3x3), 1=Glider, 2=Gosper Gun, 3=Pulsar, 4=R-Pentomino, 5=Acorn, 6=Erase(5x5)
-L0_EXPORT void life_stamp(int tool, int x, int y) {
+L01Q_EXPORT void life_stamp(int tool, int x, int y) {
     if (tool == 0) {
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
@@ -98,9 +98,9 @@ L0_EXPORT void life_stamp(int tool, int x, int y) {
     }
 }
 
-/// Live-compile a custom .l0 cell_rule(alive: f64, n: f64) -> f64 and bake its 18-bit SWAR mask.
-L0_EXPORT const char* life_compile_rule(const char* src) {
-    auto res = l0::compile_runtime(src ? src : "");
+/// Live-compile a custom .l01q cell_rule(alive: f64, n: f64) -> f64 and bake its 18-bit SWAR mask.
+L01Q_EXPORT const char* life_compile_rule(const char* src) {
+    auto res = l01q::compile_runtime(src ? src : "");
     if (!res) {
         g_err = std::string("ERR: ") + res.error().message;
         return g_err.c_str();
@@ -127,8 +127,8 @@ L0_EXPORT const char* life_compile_rule(const char* src) {
 }
 
 /// Advance `steps` generations (1..64) using the chosen rule mode:
-/// mode: 0 = L0 kConway64, 1 = L0 kHighLife64, 2 = L0 kSeeds64, 3 = Live .l0 Custom SWAR Mask
-L0_EXPORT uint8_t* life_step_and_render(int mode, int steps) {
+/// mode: 0 = L01Q kConway64, 1 = L01Q kHighLife64, 2 = L01Q kSeeds64, 3 = Live .l01q Custom SWAR Mask
+L01Q_EXPORT uint8_t* life_step_and_render(int mode, int steps) {
     steps = std::clamp(steps, 0, 128);
     for (int s = 0; s < steps; ++s) {
         if (mode == 0)      g_grid.step_l0_swar<life::kConway64>();

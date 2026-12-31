@@ -1,9 +1,9 @@
-// L0 Fractal Viz WebAssembly Bridge
-// Renders the 6 consteval L0 fractals + live-editable .l0 custom fractals & live .l0 palettes
+// L01Q Fractal Viz WebAssembly Bridge
+// Renders the 6 consteval L01Q fractals + live-editable .l01q custom fractals & live .l01q palettes
 // into a progressive RGBA8 buffer for HTML5 Canvas putImageData.
 
 #include "../kernels.h"
-#include <l0/runtime.h>
+#include <l01q/runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -18,9 +18,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
@@ -28,7 +28,7 @@ namespace {
 constexpr int kLutT = 256, kLutTrap = 32;
 std::array<uint32_t, kLutT * kLutTrap> g_lut{};
 
-l0::RuntimeProgram g_pal{}, g_frac{};
+l01q::RuntimeProgram g_pal{}, g_frac{};
 bool g_has_pal = false, g_has_frac = false;
 std::string g_status;
 
@@ -38,8 +38,8 @@ std::vector<uint8_t> g_rgba;
 
 } // namespace
 
-L0_EXPORT const char* frac_compile_palette(const char* src) {
-    auto res = l0::compile_runtime(src ? std::string_view(src) : std::string_view{});
+L01Q_EXPORT const char* frac_compile_palette(const char* src) {
+    auto res = l01q::compile_runtime(src ? std::string_view(src) : std::string_view{});
     if (!res) {
         char eb[192];
         std::snprintf(eb, sizeof(eb), "PAL ERR L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -56,8 +56,8 @@ L0_EXPORT const char* frac_compile_palette(const char* src) {
     return g_status.c_str();
 }
 
-L0_EXPORT const char* frac_compile_custom(const char* src) {
-    auto res = l0::compile_runtime(src ? std::string_view(src) : std::string_view{});
+L01Q_EXPORT const char* frac_compile_custom(const char* src) {
+    auto res = l01q::compile_runtime(src ? std::string_view(src) : std::string_view{});
     if (!res) {
         char eb[192];
         std::snprintf(eb, sizeof(eb), "FRAC ERR L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -74,7 +74,7 @@ L0_EXPORT const char* frac_compile_custom(const char* src) {
     return g_status.c_str();
 }
 
-L0_EXPORT void frac_resize(int w, int h) {
+L01Q_EXPORT void frac_resize(int w, int h) {
     if (w == g_w && h == g_h) return;
     g_w = std::max(32, w);
     g_h = std::max(32, h);
@@ -84,7 +84,7 @@ L0_EXPORT void frac_resize(int w, int h) {
     g_rgba.assign(n * 4, 255);
 }
 
-L0_EXPORT void frac_compute(
+L01Q_EXPORT void frac_compute(
     int fidx, int is_custom, int init_z_is_c, int scale, int max_iter,
     double cx, double cy, double view_h, double kr, double ki) {
     if (g_w <= 0 || g_h <= 0) return;
@@ -109,13 +109,13 @@ L0_EXPORT void frac_compute(
             if (!use_custom) {
                 auto run_b = [&](const auto& kern) {
                     for (int s = 0; s < max_iter; s += 4) {
-                        l0::run_soa<l0::SimdF64>(
+                        l01q::run_soa<l01q::SimdF64>(
                             kern, 1,
-                            l0::soa_fields(l0::soa_in<"zr">(&zr), l0::soa_in<"zi">(&zi),
-                                           l0::soa_in<"cr">(&cr), l0::soa_in<"ci">(&ci),
-                                           l0::soa_in<"it">(&it), l0::soa_in<"trap">(&tr)),
-                            l0::soa_fields(l0::soa_out<"zr">(&zr), l0::soa_out<"zi">(&zi),
-                                           l0::soa_out<"it">(&it), l0::soa_out<"trap">(&tr)),
+                            l01q::soa_fields(l01q::soa_in<"zr">(&zr), l01q::soa_in<"zi">(&zi),
+                                           l01q::soa_in<"cr">(&cr), l01q::soa_in<"ci">(&ci),
+                                           l01q::soa_in<"it">(&it), l01q::soa_in<"trap">(&tr)),
+                            l01q::soa_fields(l01q::soa_out<"zr">(&zr), l01q::soa_out<"zi">(&zi),
+                                           l01q::soa_out<"it">(&it), l01q::soa_out<"trap">(&tr)),
                             kr, ki);
                         if (zr * zr + zi * zi >= 256.0) break;
                     }
@@ -168,7 +168,7 @@ L0_EXPORT void frac_compute(
     }
 }
 
-L0_EXPORT uint8_t* frac_colorize(float time_sec, float cycle_speed) {
+L01Q_EXPORT uint8_t* frac_colorize(float time_sec, float cycle_speed) {
     if (g_has_pal) {
         const double anim_t = static_cast<double>(time_sec * cycle_speed);
         for (int tr = 0; tr < kLutTrap; ++tr) {

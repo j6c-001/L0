@@ -1,9 +1,9 @@
 // WebAssembly Bridge for the 8-Stop Nasdaq ITCH 5.0 + Options Quant Visualizer
-// Shares the exact C++23 ITCH decoder, CRC32 map, flat pool book, consteval L0 Black-Scholes
-// pricer/Greeks, and FIX encoder from ../itch_core.h, plus live-editable .l0 strategy/risk kernels.
+// Shares the exact C++23 ITCH decoder, CRC32 map, flat pool book, consteval L01Q Black-Scholes
+// pricer/Greeks, and FIX encoder from ../itch_core.h, plus live-editable .l01q strategy/risk kernels.
 
 #include "../itch_core.h"
-#include <l0/runtime.h>
+#include <l01q/runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -18,9 +18,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
@@ -30,7 +30,7 @@ std::array<itch::FlatOrderBook, itch::kNumInstruments> g_books{};
 std::array<int64_t, itch::kNumInstruments> g_pos{};
 std::array<double, itch::kNumInstruments> g_net_delta{};
 std::array<int64_t, itch::kNumInstruments> g_opt_pos{};
-std::unique_ptr<l0::RuntimeProgram> g_risk_prog{};
+std::unique_ptr<l01q::RuntimeProgram> g_risk_prog{};
 std::string g_json_buf{};
 
 uint64_t g_seq = 0;
@@ -77,7 +77,7 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
-std::string trim_sym(const l0::map::FixedBytes<8>& fb) {
+std::string trim_sym(const l01q::map::FixedBytes<8>& fb) {
     std::size_t n = 8;
     while (n > 0 && fb.bytes[n - 1] == ' ') --n;
     return std::string(reinterpret_cast<const char*>(fb.bytes.data()), n);
@@ -115,18 +115,18 @@ void seed_books() {
 
 } // namespace
 
-L0_EXPORT const char* itch_default_kernel() {
+L01Q_EXPORT const char* itch_default_kernel() {
     return itch::kDefaultRiskStrategySrc;
 }
 
-L0_EXPORT const char* itch_preset_source(int preset_idx) {
+L01Q_EXPORT const char* itch_preset_source(int preset_idx) {
     if (preset_idx == 1) return itch::kOptionsVolArbSrc;
     if (preset_idx == 2) return itch::kOptionsGammaScalpSrc;
     return itch::kDefaultRiskStrategySrc;
 }
 
-L0_EXPORT const char* itch_compile_risk(const char* src) {
-    auto res = l0::compile_runtime(src ? src : "");
+L01Q_EXPORT const char* itch_compile_risk(const char* src) {
+    auto res = l01q::compile_runtime(src ? src : "");
     if (!res) {
         g_json_buf = std::string("{\"ok\":false,\"error\":\"") + json_escape(res.error().message) + "\"}";
         return g_json_buf.c_str();
@@ -137,7 +137,7 @@ L0_EXPORT const char* itch_compile_risk(const char* src) {
         return g_json_buf.c_str();
     }
     const auto a = res->audit();
-    g_risk_prog = std::make_unique<l0::RuntimeProgram>(std::move(*res));
+    g_risk_prog = std::make_unique<l01q::RuntimeProgram>(std::move(*res));
     std::ostringstream os;
     os << "{\"ok\":true,\"audit\":{"
        << "\"branches\":" << a.branches
@@ -150,7 +150,7 @@ L0_EXPORT const char* itch_compile_risk(const char* src) {
     return g_json_buf.c_str();
 }
 
-L0_EXPORT const char* itch_init() {
+L01Q_EXPORT const char* itch_init() {
     g_syms.init();
     build_vis_slots();
     g_seq = 0;
@@ -164,9 +164,9 @@ L0_EXPORT const char* itch_init() {
     return itch_compile_risk(itch::kDefaultRiskStrategySrc);
 }
 
-/// Process one ITCH 5.0 wire packet through all 8 stops (+ live L0 Options Black-Scholes & Greeks).
+/// Process one ITCH 5.0 wire packet through all 8 stops (+ live L01Q Options Black-Scholes & Greeks).
 /// mode: 0 = Equities Book Imbalance, 1 = Options BS Vol Edge + Delta Risk, 2 = Options Delta-Hedge Gamma Scalper
-L0_EXPORT const char* itch_process_packet(
+L01Q_EXPORT const char* itch_process_packet(
     int msg_type_idx, int inst_idx, int side_idx, int shares, int tick_offset,
     int mode, double vol_pct, double ttm_days,
     double max_pos, double max_qty, double max_notional) {
@@ -213,7 +213,7 @@ L0_EXPORT const char* itch_process_packet(
     else if (msg_type_idx == 2) wire_len = itch::encode_exec_order(wire.data(), tx, g_seq);
     else                        wire_len = itch::encode_add_order(wire.data(), tx);
 
-    // Stop 3: UB-free decode + L0 consteval magic-div price->ticks
+    // Stop 3: UB-free decode + L01Q consteval magic-div price->ticks
     itch::DecodedMsg dec{};
     itch::decode_itch(wire.data(), wire_len, dec);
     const uint64_t decoded_ticks = (dec.msg_type == 'A') ? itch::kPriceToTicks(dec.price4) : 0;
@@ -251,7 +251,7 @@ L0_EXPORT const char* itch_process_packet(
     ++g_ring_head;
     ++g_ring_tail;
 
-    // Quant Pricing: L0 consteval Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs)
+    // Quant Pricing: L01Q consteval Black-Scholes Call Pricer + Analytical Greeks (0 branches, 0 idivs)
     const uint32_t mid_ticks = (bbo.best_bid_ticks > 0 && bbo.best_ask_ticks > 0)
         ? ((bbo.best_bid_ticks + bbo.best_ask_ticks) / 2U)
         : itch::kBaseTicks[found_inst];
@@ -270,7 +270,7 @@ L0_EXPORT const char* itch_process_packet(
     // Update live portfolio net Delta from underlying spot & option inventory
     g_net_delta[found_inst] = static_cast<double>(g_pos[found_inst]) + static_cast<double>(g_opt_pos[found_inst]) * bs_delta;
 
-    // Stop 8: Live-compiled L0 Strategy + Pre-Trade Risk + FIX 4.2 encode
+    // Stop 8: Live-compiled L01Q Strategy + Pre-Trade Risk + FIX 4.2 encode
     std::array<uint64_t, 8> args{};
     if (mode == 0) {
         args = {{
@@ -325,7 +325,7 @@ L0_EXPORT const char* itch_process_packet(
     }
 
     const auto audit = g_risk_prog->audit();
-    constexpr auto bs_audit = l0::audit(itch::kBlackScholesGreeks);
+    constexpr auto bs_audit = l01q::audit(itch::kBlackScholesGreeks);
 
     std::ostringstream os;
     os << "{";

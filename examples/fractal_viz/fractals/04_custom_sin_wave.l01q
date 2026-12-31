@@ -1,0 +1,18 @@
+// ============================================================================
+// 04_custom_sin_wave.l01q — Trigonometric Sine-Warped Fractal
+// ============================================================================
+// Mixes fast_sin / fast_cos directly into the complex iteration, creating
+// organic coral reefs, ripples, and alien interference patterns!
+// Right-Drag to shift the wave distortion via (kr, ki).
+// ============================================================================
+fn step(zr: f64, zi: f64, cr: f64, ci: f64, kr: f64, ki: f64) -> (f64, f64) {
+    // Base quadratic term
+    let q_r = zr * zr - zi * zi;
+    let q_i = 2.0 * zr * zi;
+
+    // Trigonometric ripple term (TRY: change 0.35 to 0.8 for wild psychedelic curls!)
+    let w_r = 0.35 * fast_sin(zi * 2.5 + kr);
+    let w_i = 0.35 * fast_cos(zr * 2.5 + ki);
+
+    return (q_r + w_r + cr, q_i + w_i + ci);
+}

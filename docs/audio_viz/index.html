@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L0 Audio Visualizer — Live WebAssembly Demo</title>
+<title>L01Q Audio Visualizer — Live WebAssembly Demo</title>
 <style>
   :root { --bg:#080b12; --panel:#111722; --border:#243044; --text:#e6edf3; --muted:#8b9bb0; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
   * { box-sizing:border-box; }
@@ -40,8 +40,8 @@
 <body>
 <div class="app">
   <nav>
-    <span class="brand">L0 WASM</span>
-    <a href="../">L0 Studio</a>
+    <span class="brand">L01Q WASM</span>
+    <a href="../">L01Q Studio</a>
     <a href="../benchmarks/">Benchmarks</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
     <a href="../game_of_life/">Game of Life</a>
@@ -60,12 +60,12 @@
     <label style="font-size:11px;color:var(--muted)">Smooth <input id="smooth" type="range" min="0.4" max="0.97" step="0.01" value="0.88" style="width:72px;vertical-align:middle"></label>
     <span id="status" class="badge">Loading WASM...</span>
     <span style="flex:1"></span>
-    <button id="btnEdit">Live Edit .l0</button>
+    <button id="btnEdit">Live Edit .l01q</button>
   </div>
   <div id="stage" class="stage">
     <div class="canvas-wrap">
       <canvas id="cv"></canvas>
-      <div class="hint">Click "Play Built-in Synth", "Use Mic", or drop an audio file — click "Live Edit .l0" to modify geometry live!</div>
+      <div class="hint">Click "Play Built-in Synth", "Use Mic", or drop an audio file — click "Live Edit .l01q" to modify geometry live!</div>
     </div>
     <div class="editor-pane">
       <textarea id="ed" spellcheck="false"></textarea>

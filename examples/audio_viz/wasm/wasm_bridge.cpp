@@ -1,8 +1,8 @@
-// L0 Audio Viz WebAssembly Bridge
-// Compiles live .l0 geometry kernels via l0::compile_runtime() and evaluates all 64 bands
+// L01Q Audio Viz WebAssembly Bridge
+// Compiles live .l01q geometry kernels via l01q::compile_runtime() and evaluates all 64 bands
 // into a flat float buffer: 64 * 8 floats = (x0, y0, x1, y1, thick, r, g, b) per band.
 
-#include <l0/runtime.h>
+#include <l01q/runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -15,15 +15,15 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
 
 constexpr int kBands = 64;
-l0::RuntimeProgram g_prog{};
+l01q::RuntimeProgram g_prog{};
 bool g_has_prog = false;
 std::string g_status = "No kernel loaded";
 
@@ -32,9 +32,9 @@ std::array<float, kBands * 8> g_out{};
 
 } // namespace
 
-L0_EXPORT const char* viz_compile(const char* src_cstr) {
+L01Q_EXPORT const char* viz_compile(const char* src_cstr) {
     const std::string_view src = src_cstr ? std::string_view(src_cstr) : std::string_view{};
-    auto res = l0::compile_runtime(src);
+    auto res = l01q::compile_runtime(src);
     if (!res) {
         char eb[192];
         std::snprintf(eb, sizeof(eb), "ERR L%u:%u %s", res.error().line, res.error().col, res.error().message.c_str());
@@ -54,7 +54,7 @@ L0_EXPORT const char* viz_compile(const char* src_cstr) {
     return g_status.c_str();
 }
 
-L0_EXPORT float* viz_step(const float* raw_mags, float dt, float gain, float smooth_amt, float time_sec) {
+L01Q_EXPORT float* viz_step(const float* raw_mags, float dt, float gain, float smooth_amt, float time_sec) {
     const float alpha_down = std::clamp(1.0f - smooth_amt, 0.05f, 0.90f);
     const float alpha_up   = std::min(1.0f, alpha_down * 2.4f);
     float bass_acc = 0.0f;

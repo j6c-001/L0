@@ -1,9 +1,9 @@
 #pragma once
-// L0 High-Throughput Bit-Parallel (64-cells/call SWAR) Game of Life Core
+// L01Q High-Throughput Bit-Parallel (64-cells/call SWAR) Game of Life Core
 // Evaluates 64 cells simultaneously using branchless bitwise full-adder trees
-// compiled at consteval time by L0 (0 branches, 0 integer divides).
+// compiled at consteval time by L01Q (0 branches, 0 integer divides).
 
-#include <l0/l0.h>
+#include <l01q/l01q.h>
 
 #include <algorithm>
 #include <array>
@@ -14,13 +14,13 @@
 namespace life {
 
 // =============================================================================
-// L0 Consteval 64-Cell SWAR Bitboard Kernels (0 branches, 0 idivs)
+// L01Q Consteval 64-Cell SWAR Bitboard Kernels (0 branches, 0 idivs)
 // Inputs:  c (current 64 cells), n0..n7 (8 neighbor 64-cell bitmasks)
 // Output:  next 64 cells packed into one u64
 // =============================================================================
 
 /// Conway's Game of Life (B3/S23): 64 cells per call, ~36 bitwise ops, 0 branches.
-inline constexpr auto kConway64 = l0::compile<R"(
+inline constexpr auto kConway64 = l01q::compile<R"(
     fn conway64(
         c: u64,
         n0: u64, n1: u64, n2: u64, n3: u64,
@@ -63,10 +63,10 @@ inline constexpr auto kConway64 = l0::compile<R"(
         return (~b3) & (~b2) & b1 & (b0 | c);
     }
 )">();
-static_assert(l0::audit(kConway64).branches == 0 && l0::audit(kConway64).idivs == 0);
+static_assert(l01q::audit(kConway64).branches == 0 && l01q::audit(kConway64).idivs == 0);
 
 /// HighLife (B36/S23): adds replicator birth at 6 neighbors (b2 & b1 & ~b0 & ~b3).
-inline constexpr auto kHighLife64 = l0::compile<R"(
+inline constexpr auto kHighLife64 = l01q::compile<R"(
     fn highlife64(
         c: u64,
         n0: u64, n1: u64, n2: u64, n3: u64,
@@ -85,10 +85,10 @@ inline constexpr auto kHighLife64 = l0::compile<R"(
         return b3_s23 | birth6;
     }
 )">();
-static_assert(l0::audit(kHighLife64).branches == 0 && l0::audit(kHighLife64).idivs == 0);
+static_assert(l01q::audit(kHighLife64).branches == 0 && l01q::audit(kHighLife64).idivs == 0);
 
 /// Seeds (B2/S): explosive chaotic crystal patterns (birth on exactly 2, no survival).
-inline constexpr auto kSeeds64 = l0::compile<R"(
+inline constexpr auto kSeeds64 = l01q::compile<R"(
     fn seeds64(
         c: u64,
         n0: u64, n1: u64, n2: u64, n3: u64,
@@ -105,11 +105,11 @@ inline constexpr auto kSeeds64 = l0::compile<R"(
         return (~b3) & (~b2) & b1 & (~b0) & (~c);
     }
 )">();
-static_assert(l0::audit(kSeeds64).branches == 0 && l0::audit(kSeeds64).idivs == 0);
+static_assert(l01q::audit(kSeeds64).branches == 0 && l01q::audit(kSeeds64).idivs == 0);
 
-/// Starter live-editable .l0 rule for custom cellular automata (compiled at runtime into a 18-entry LUT!).
+/// Starter live-editable .l01q rule for custom cellular automata (compiled at runtime into a 18-entry LUT!).
 inline constexpr char kDefaultCustomRuleSrc[] = R"(
-// Custom Cellular Automaton Rule (compiled live by L0 into a 18-entry LUT!)
+// Custom Cellular Automaton Rule (compiled live by L01Q into a 18-entry LUT!)
 // Inputs:  alive (0.0 or 1.0), neighbors (0.0 .. 8.0)
 // Returns: next_alive (1.0 = alive, 0.0 = dead)
 //   TRY: Day & Night: (n==3 || n==6 || n==7 || n==8) || (alive && n==4)
@@ -223,7 +223,7 @@ struct BitGrid {
         }
     }
 
-    /// Run one full generation using any L0 consteval 64-cell SWAR kernel (0 branches, 0 idivs).
+    /// Run one full generation using any L01Q consteval 64-cell SWAR kernel (0 branches, 0 idivs).
     template <auto Kernel>
     [[gnu::always_inline]] void step_l0_swar() noexcept {
         const uint64_t* __restrict src = cur.data();
@@ -256,7 +256,7 @@ struct BitGrid {
         ++generation;
     }
 
-    /// Run one full generation using an 18-bit B/S rule mask baked from a live-edited .l0 kernel!
+    /// Run one full generation using an 18-bit B/S rule mask baked from a live-edited .l01q kernel!
     /// bits 0..8 = birth for n=0..8; bits 9..17 = survival for n=0..8.
     /// Still runs 64 cells at a time using the exact same bit-parallel full-adder tree!
     void step_rule_mask(uint32_t rule_mask) noexcept {

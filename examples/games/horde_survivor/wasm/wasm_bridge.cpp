@@ -1,5 +1,5 @@
-// L0 Horde Survivor WebAssembly Bridge
-// Runs the exact consteval L0 kernels: kEnemySteer, kBulletStep, kParticleStep!
+// L01Q Horde Survivor WebAssembly Bridge
+// Runs the exact consteval L01Q kernels: kEnemySteer, kBulletStep, kParticleStep!
 
 #include "../kernels.h"
 
@@ -12,9 +12,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
@@ -61,7 +61,7 @@ void spawn_burst(float x, float y) {
 
 } // namespace
 
-L0_EXPORT void horde_reset(int count) {
+L01Q_EXPORT void horde_reset(int count) {
     g_n_enemies = std::clamp(count, 500, kMaxEnemies);
     g_hx = kWorldW * 0.5f; g_hy = kWorldH * 0.5f;
     g_hp = 100.0f; g_time = 0.0f; g_fire_cd = 0.0f; g_kills = 0;
@@ -69,7 +69,7 @@ L0_EXPORT void horde_reset(int count) {
     for (int i = 0; i < g_n_enemies; ++i) spawn_enemy(i);
 }
 
-L0_EXPORT void horde_step(float dt, int in_l, int in_r, int in_u, int in_d) {
+L01Q_EXPORT void horde_step(float dt, int in_l, int in_r, int in_u, int in_d) {
     dt = std::clamp(dt, 0.001f, 0.05f);
     g_time += dt;
     if (g_hp <= 0.0f) return;
@@ -81,15 +81,15 @@ L0_EXPORT void horde_step(float dt, int in_l, int in_r, int in_u, int in_d) {
     g_hx = std::clamp(g_hx + mx * 270.0f * dt, 16.0f, kWorldW - 16.0f);
     g_hy = std::clamp(g_hy + my * 270.0f * dt, 16.0f, kWorldH - 16.0f);
 
-    // 1. L0 Enemy Swarm Steering
-    l0::run_soa<l0::SimdF32>(
+    // 1. L01Q Enemy Swarm Steering
+    l01q::run_soa<l01q::SimdF32>(
         horde::kEnemySteer, g_n_enemies,
-        l0::soa_fields(l0::soa_in<"x">(ex.data()), l0::soa_in<"y">(ey.data()),
-                       l0::soa_in<"vx">(evx.data()), l0::soa_in<"vy">(evy.data()),
-                       l0::soa_in<"hp">(ehp.data()), l0::soa_in<"spd">(espd.data()),
-                       l0::soa_in<"phase">(ephase.data())),
-        l0::soa_fields(l0::soa_out<"x">(ex.data()), l0::soa_out<"y">(ey.data()),
-                       l0::soa_out<"vx">(evx.data()), l0::soa_out<"vy">(evy.data())),
+        l01q::soa_fields(l01q::soa_in<"x">(ex.data()), l01q::soa_in<"y">(ey.data()),
+                       l01q::soa_in<"vx">(evx.data()), l01q::soa_in<"vy">(evy.data()),
+                       l01q::soa_in<"hp">(ehp.data()), l01q::soa_in<"spd">(espd.data()),
+                       l01q::soa_in<"phase">(ephase.data())),
+        l01q::soa_fields(l01q::soa_out<"x">(ex.data()), l01q::soa_out<"y">(ey.data()),
+                       l01q::soa_out<"vx">(evx.data()), l01q::soa_out<"vy">(evy.data())),
         g_hx, g_hy, dt, g_time);
 
     // Auto-fire 4 homing missiles every 0.14s toward nearest enemies
@@ -116,27 +116,27 @@ L0_EXPORT void horde_step(float dt, int in_l, int in_r, int in_u, int in_d) {
         }
     }
 
-    // 2. L0 Homing Bullet Steering
-    l0::run_soa<l0::SimdF32>(
+    // 2. L01Q Homing Bullet Steering
+    l01q::run_soa<l01q::SimdF32>(
         horde::kBulletStep, kMaxBullets,
-        l0::soa_fields(l0::soa_in<"x">(bx.data()), l0::soa_in<"y">(by.data()),
-                       l0::soa_in<"vx">(bvx.data()), l0::soa_in<"vy">(bvy.data()),
-                       l0::soa_in<"tx">(btx.data()), l0::soa_in<"ty">(bty.data()),
-                       l0::soa_in<"life">(blife.data())),
-        l0::soa_fields(l0::soa_out<"x">(bx.data()), l0::soa_out<"y">(by.data()),
-                       l0::soa_out<"vx">(bvx.data()), l0::soa_out<"vy">(bvy.data()),
-                       l0::soa_out<"life">(blife.data())),
+        l01q::soa_fields(l01q::soa_in<"x">(bx.data()), l01q::soa_in<"y">(by.data()),
+                       l01q::soa_in<"vx">(bvx.data()), l01q::soa_in<"vy">(bvy.data()),
+                       l01q::soa_in<"tx">(btx.data()), l01q::soa_in<"ty">(bty.data()),
+                       l01q::soa_in<"life">(blife.data())),
+        l01q::soa_fields(l01q::soa_out<"x">(bx.data()), l01q::soa_out<"y">(by.data()),
+                       l01q::soa_out<"vx">(bvx.data()), l01q::soa_out<"vy">(bvy.data()),
+                       l01q::soa_out<"life">(blife.data())),
         dt);
 
-    // 3. L0 Particle Physics
-    l0::run_soa<l0::SimdF32>(
+    // 3. L01Q Particle Physics
+    l01q::run_soa<l01q::SimdF32>(
         horde::kParticleStep, kMaxParts,
-        l0::soa_fields(l0::soa_in<"x">(px.data()), l0::soa_in<"y">(py.data()),
-                       l0::soa_in<"vx">(pvx.data()), l0::soa_in<"vy">(pvy.data()),
-                       l0::soa_in<"life">(plife.data())),
-        l0::soa_fields(l0::soa_out<"x">(px.data()), l0::soa_out<"y">(py.data()),
-                       l0::soa_out<"vx">(pvx.data()), l0::soa_out<"vy">(pvy.data()),
-                       l0::soa_out<"life">(plife.data())),
+        l01q::soa_fields(l01q::soa_in<"x">(px.data()), l01q::soa_in<"y">(py.data()),
+                       l01q::soa_in<"vx">(pvx.data()), l01q::soa_in<"vy">(pvy.data()),
+                       l01q::soa_in<"life">(plife.data())),
+        l01q::soa_fields(l01q::soa_out<"x">(px.data()), l01q::soa_out<"y">(py.data()),
+                       l01q::soa_out<"vx">(pvx.data()), l01q::soa_out<"vy">(pvy.data()),
+                       l01q::soa_out<"life">(plife.data())),
         dt);
 
     // Bullet-enemy blast collisions + player damage
@@ -164,16 +164,16 @@ L0_EXPORT void horde_step(float dt, int in_l, int in_r, int in_u, int in_d) {
     }
 }
 
-L0_EXPORT int horde_n_enemies()  { return g_n_enemies; }
-L0_EXPORT int horde_kills()      { return g_kills; }
-L0_EXPORT float horde_hp()       { return g_hp; }
-L0_EXPORT float horde_hx()       { return g_hx; }
-L0_EXPORT float horde_hy()       { return g_hy; }
-L0_EXPORT float* horde_ex()      { return ex.data(); }
-L0_EXPORT float* horde_ey()      { return ey.data(); }
-L0_EXPORT float* horde_bx()      { return bx.data(); }
-L0_EXPORT float* horde_by()      { return by.data(); }
-L0_EXPORT float* horde_blife()   { return blife.data(); }
-L0_EXPORT float* horde_px()      { return px.data(); }
-L0_EXPORT float* horde_py()      { return py.data(); }
-L0_EXPORT float* horde_plife()   { return plife.data(); }
+L01Q_EXPORT int horde_n_enemies()  { return g_n_enemies; }
+L01Q_EXPORT int horde_kills()      { return g_kills; }
+L01Q_EXPORT float horde_hp()       { return g_hp; }
+L01Q_EXPORT float horde_hx()       { return g_hx; }
+L01Q_EXPORT float horde_hy()       { return g_hy; }
+L01Q_EXPORT float* horde_ex()      { return ex.data(); }
+L01Q_EXPORT float* horde_ey()      { return ey.data(); }
+L01Q_EXPORT float* horde_bx()      { return bx.data(); }
+L01Q_EXPORT float* horde_by()      { return by.data(); }
+L01Q_EXPORT float* horde_blife()   { return blife.data(); }
+L01Q_EXPORT float* horde_px()      { return px.data(); }
+L01Q_EXPORT float* horde_py()      { return py.data(); }
+L01Q_EXPORT float* horde_plife()   { return plife.data(); }

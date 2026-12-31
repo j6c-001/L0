@@ -1,0 +1,27 @@
+// ============================================================================
+// fast_vs_slow_lane.l01q — L01Q Fast Lane (Hot Path) vs Slow Lane (Fallback)
+// ============================================================================
+// L01Q separates kernels into two lanes using `guard(cond)` + `fallback { ... }`:
+//   1. FAST LANE (hot path): branchless, AVX2 SIMD-ready code for 99.9% of inputs.
+//   2. SLOW LANE (fallback): cold scalar path that ONLY runs if `guard(cond)` is true.
+//
+// TRY THIS IN L01Q STUDIO ("Eval & Plot" tab with "IR Trace" checked!):
+//   - Set x = 0.5  -> stays in the FAST LANE (cheap cubic Taylor polynomial, no fallback!)
+//   - Set x = 2.5  -> trips `guard(abs(x) > 1.0)` -> "--- entering fallback ---" (full fast_exp)
+//   - Plot sweep x from -3.0 to 3.0 -> watch both lanes stitch into one smooth exp(x) curve!
+// ============================================================================
+fn fast_vs_slow_exp(x: f64) -> f64 {
+    // Route extreme inputs (|x| > 1.0) to the slow lane; keep common inputs in the fast lane.
+    guard(abs(x) > 1.0);
+
+    // FAST LANE: branchless 3rd-order Taylor approximation of exp(x) for |x| <= 1.0
+    //   exp(x) ~= 1 + x + x^2 / 2 + x^3 / 6
+    let x2 = x * x;
+    let x3 = x2 * x;
+    return 1.0 + x + 0.5 * x2 + 0.16666666666666666 * x3;
+
+    // SLOW LANE: full-range exponential, only entered when `guard(...)` triggered
+    fallback {
+        return fast_exp(x);
+    }
+}

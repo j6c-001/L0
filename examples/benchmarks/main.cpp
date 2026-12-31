@@ -117,26 +117,26 @@ int main(int argc, char** argv) {
     const std::string cpu = detect_cpu_name();
     const std::string isa = detect_isa();
     const std::string compiler = detect_compiler();
-    const auto roof = l0bench::measure_roofline();
+    const auto roof = l01qbench::measure_roofline();
 
-#if defined(L0_BENCH_HAS_RIGTORP) || defined(L0_BENCH_HAS_ANKERL) || defined(L0_BENCH_HAS_GLM)
+#if defined(L01Q_BENCH_HAS_RIGTORP) || defined(L01Q_BENCH_HAS_ANKERL) || defined(L01Q_BENCH_HAS_GLM)
     constexpr bool kExternal = true;
 #else
     constexpr bool kExternal = false;
 #endif
 
-    const auto& reg = l0bench::registry();
-    std::vector<std::pair<const l0bench::BenchMeta*, l0bench::BenchOutcome>> results;
+    const auto& reg = l01qbench::registry();
+    std::vector<std::pair<const l01qbench::BenchMeta*, l01qbench::BenchOutcome>> results;
 
     if (!fmt_md && !fmt_csv) {
-        std::cout << "\033[1;36m=== L0 Formal Throughput Benchmark Suite ===\033[0m\n"
+        std::cout << "\033[1;36m=== L01Q Formal Throughput Benchmark Suite ===\033[0m\n"
                   << "  CPU:      " << cpu << "\n"
                   << "  ISA:      " << isa << "  |  Compiler: " << compiler << "\n"
                   << "  Roofline: STREAM Triad " << std::fixed << std::setprecision(1) << roof.stream_triad_gbs
                   << " GB/s  |  Peak F32 FMA " << roof.peak_fma_gflops << " GFLOP/s\n"
                   << "  Suite:    " << suite << "  |  Scale: " << std::setprecision(2) << scale
                   << "  |  PMU: " << (enable_pmu ? "enabled" : "off")
-                  << "  |  External libs: " << (kExternal ? "ON (rigtorp/ankerl/GLM)" : "OFF (-DL0_BENCH_EXTERNAL=ON)") << "\n\n";
+                  << "  |  External libs: " << (kExternal ? "ON (rigtorp/ankerl/GLM)" : "OFF (-DL01Q_BENCH_EXTERNAL=ON)") << "\n\n";
     }
 
     std::string last_cat;
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
             std::cout << std::left << std::setw(36) << "  Benchmark"
                       << std::right << std::setw(10) << "Baseline"
                       << std::setw(10) << "StdLib"
-                      << std::setw(10) << "L0"
+                      << std::setw(10) << "L01Q"
                       << std::setw(11) << "Unit"
                       << std::setw(8) << "vsBase"
                       << std::setw(8) << "vsStd"
@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
             std::cout << "  " << std::string(110, '-') << "\n";
         }
 
-        auto res = l0bench::run_benchmark(meta.id, scale, enable_pmu, &roof);
+        auto res = l01qbench::run_benchmark(meta.id, scale, enable_pmu, &roof);
         results.emplace_back(&meta, res);
 
         if (!fmt_md && !fmt_csv) {
@@ -173,7 +173,7 @@ int main(int argc, char** argv) {
                       << std::setw(10) << res.baseline_mops;
             if (res.has_std) std::cout << std::setw(10) << res.std_mops;
             else             std::cout << std::setw(10) << "-";
-            std::cout << std::setw(10) << res.l0_mops
+            std::cout << std::setw(10) << res.l01q_mops
                       << " " << std::left << std::setw(10) << meta.unit
                       << spd_col << std::right << std::setw(7) << res.speedup << "x\033[0m";
             if (res.has_std) {
@@ -189,38 +189,38 @@ int main(int argc, char** argv) {
             if (!res.roofline_note.empty()) std::cout << " | " << res.roofline_note;
             if (res.has_pmu) {
                 std::cout << " | IPC " << std::setprecision(2) << res.baseline_ipc
-                          << "->" << res.l0_ipc
+                          << "->" << res.l01q_ipc
                           << " bmiss " << res.baseline_branch_misses
-                          << "->" << res.l0_branch_misses;
+                          << "->" << res.l01q_branch_misses;
             }
             std::cout << "\n";
         }
     }
 
     if (fmt_csv) {
-        std::cout << "id,category,name,unit,baseline_mops,std_label,std_mops,l0_mops,baseline_ns,l0_ns,speedup,speedup_vs_std,verified,roofline_note,accuracy_note\n";
+        std::cout << "id,category,name,unit,baseline_mops,std_label,std_mops,l01q_mops,baseline_ns,l01q_ns,speedup,speedup_vs_std,verified,roofline_note,accuracy_note\n";
         for (const auto& [m, r] : results) {
             std::cout << m->id << "," << m->category << ",\"" << m->name << "\"," << m->unit << ","
                       << std::fixed << std::setprecision(3)
-                      << r.baseline_mops << ",\"" << r.std_label << "\"," << r.std_mops << "," << r.l0_mops << ","
-                      << r.baseline_ns << "," << r.l0_ns << ","
+                      << r.baseline_mops << ",\"" << r.std_label << "\"," << r.std_mops << "," << r.l01q_mops << ","
+                      << r.baseline_ns << "," << r.l01q_ns << ","
                       << r.speedup << "," << (r.has_std ? r.speedup_vs_std : 0.0) << ","
                       << (r.verified ? "PASS" : "FAIL")
                       << ",\"" << r.roofline_note << "\",\"" << r.accuracy_note << "\"\n";
         }
     } else if (fmt_md) {
-        std::cout << "### L0 Formal Throughput Benchmarks\n"
+        std::cout << "### L01Q Formal Throughput Benchmarks\n"
                   << "- **CPU:** " << cpu << " | **ISA:** " << isa << " | **Compiler:** " << compiler << "\n"
                   << "- **Roofline:** STREAM Triad `" << std::fixed << std::setprecision(1) << roof.stream_triad_gbs
                   << " GB/s` | Peak F32 FMA `" << roof.peak_fma_gflops << " GFLOP/s`\n\n"
-                  << "| Category | Benchmark | Baseline | Known Std | L0 | Unit | vs Base | vs Std | Roofline / Notes |\n"
+                  << "| Category | Benchmark | Baseline | Known Std | L01Q | Unit | vs Base | vs Std | Roofline / Notes |\n"
                   << "| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | --- |\n";
         for (const auto& [m, r] : results) {
             std::cout << "| " << m->cat_label << " | " << m->name << " | "
                       << std::fixed << std::setprecision(2) << r.baseline_mops << " | ";
             if (r.has_std) std::cout << r.std_mops << " (" << r.std_label << ")";
             else           std::cout << "—";
-            std::cout << " | **" << r.l0_mops << "** | " << m->unit << " | **" << r.speedup << "x** | ";
+            std::cout << " | **" << r.l01q_mops << "** | " << m->unit << " | **" << r.speedup << "x** | ";
             if (r.has_std) std::cout << "**" << r.speedup_vs_std << "x**";
             else           std::cout << "—";
             std::cout << " | " << (r.roofline_note.empty() ? r.accuracy_note : r.roofline_note) << " |\n";
@@ -245,11 +245,11 @@ int main(int argc, char** argv) {
             const auto& [m, r] = results[i];
             jf << "    \"" << m->id << "\": {"
                << "\"baseline_mops\": " << std::fixed << std::setprecision(3) << r.baseline_mops << ", "
-               << "\"l0_mops\": " << r.l0_mops << ", "
+               << "\"l01q_mops\": " << r.l01q_mops << ", "
                << "\"baseline_ns\": " << r.baseline_ns << ", "
-               << "\"l0_ns\": " << r.l0_ns << ", "
+               << "\"l01q_ns\": " << r.l01q_ns << ", "
                << "\"baseline_cyc\": " << r.baseline_cyc << ", "
-               << "\"l0_cyc\": " << r.l0_cyc << ", "
+               << "\"l01q_cyc\": " << r.l01q_cyc << ", "
                << "\"speedup\": " << r.speedup << ", "
                << "\"has_std\": " << (r.has_std ? "true" : "false") << ", "
                << "\"std_label\": \"" << json_escape(r.std_label) << "\", "
@@ -261,9 +261,9 @@ int main(int argc, char** argv) {
                << "\"accuracy_note\": \"" << json_escape(r.accuracy_note) << "\", "
                << "\"has_pmu\": " << (r.has_pmu ? "true" : "false") << ", "
                << "\"baseline_ipc\": " << r.baseline_ipc << ", "
-               << "\"l0_ipc\": " << r.l0_ipc << ", "
+               << "\"l01q_ipc\": " << r.l01q_ipc << ", "
                << "\"baseline_branch_misses\": " << r.baseline_branch_misses << ", "
-               << "\"l0_branch_misses\": " << r.l0_branch_misses
+               << "\"l01q_branch_misses\": " << r.l01q_branch_misses
                << "}" << (i + 1 < results.size() ? "," : "") << "\n";
         }
         jf << "  }\n}\n";
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
            << "    \"host_name\": \"" << json_escape(cpu) << "\",\n"
            << "    \"num_cpus\": " << std::thread::hardware_concurrency() << ",\n"
            << "    \"library_build_type\": \"release\",\n"
-           << "    \"l0_isa\": \"" << json_escape(isa) << "\",\n"
+           << "    \"l01q_isa\": \"" << json_escape(isa) << "\",\n"
            << "    \"stream_triad_gbs\": " << std::fixed << std::setprecision(2) << roof.stream_triad_gbs << ",\n"
            << "    \"peak_fma_gflops\": " << roof.peak_fma_gflops << "\n"
            << "  },\n"
@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
             if (r.has_std) {
                 emit_entry(std::string(m->id) + "/std_" + r.std_label, r.total_ops, r.std_ns, r.std_mops);
             }
-            emit_entry(std::string(m->id) + "/l0", r.total_ops, r.l0_ns, r.l0_mops);
+            emit_entry(std::string(m->id) + "/l0", r.total_ops, r.l01q_ns, r.l01q_mops);
         }
         gf << "\n  ]\n}\n";
         if (!fmt_md && !fmt_csv) {

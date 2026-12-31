@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L0 Formal Throughput Benchmarks — Live WASM SIMD128 &amp; Native AVX2</title>
+<title>L01Q Formal Throughput Benchmarks — Live WASM SIMD128 &amp; Native AVX2</title>
 <style>
   :root {
     --bg:#0b0f17; --panel:#111723; --panel2:#161e2e; --border:#243044;
@@ -88,12 +88,12 @@
   .bar-fill { height:100%; border-radius:3px; transition:width .25s ease; }
   .bar-fill.base { background:#475569; }
   .bar-fill.std { background:linear-gradient(90deg,#7c3aed,#a78bfa); }
-  .bar-fill.l0 { background:linear-gradient(90deg,#0284c7,#38bdf8); }
+  .bar-fill.l01q { background:linear-gradient(90deg,#0284c7,#38bdf8); }
   .bar-fill.nat { background:linear-gradient(90deg,#059669,#34d399); }
   .bar-val { text-align:right; color:#e2e8f0; white-space:nowrap; }
   .brow-foot { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:7px; padding-top:6px; border-top:1px solid #1b2434; font:11px ui-monospace,monospace; color:var(--muted); }
 
-  /* Right Inspector: L0 Kernel on top, tabbed Generated C++ / IR / Baseline / Comparison underneath */
+  /* Right Inspector: L01Q Kernel on top, tabbed Generated C++ / IR / Baseline / Comparison underneath */
   .inspector { background:var(--panel); display:flex; flex-direction:column; min-height:0; }
   .insp-top { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border); max-height:46%; overflow-y:auto; flex-shrink:0; -webkit-overflow-scrolling:touch; }
   .insp-top-hdr { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
@@ -143,7 +143,7 @@
 <body class="m-results">
 <div class="app">
   <nav>
-    <span class="brand">L0</span>
+    <span class="brand">L01Q</span>
     <a href="../">Studio</a>
     <a href="./" class="active">Benchmarks</a>
     <a href="../itch_pipeline/">ITCH Pipeline</a>
@@ -152,7 +152,7 @@
     <a href="../fractal_viz/">Fractal Viz</a>
     <a href="../trench_runner/">Trench Runner</a>
     <a href="../horde_survivor/">Horde Survivor</a>
-    <a href="https://github.com/j6c-001/L0" target="_blank" rel="noopener">GitHub &#8599;</a>
+    <a href="https://github.com/j6c-001/L01Q" target="_blank" rel="noopener">GitHub &#8599;</a>
     <div class="spacer"></div>
     <span id="wasmStatus" class="badge">Loading WASM...</span>
   </nav>
@@ -196,7 +196,7 @@
             <li><strong>Coarsened Browser Timers:</strong> Browsers reduce <code>performance.now()</code> resolution (~100 &mu;s) for Spectre mitigations. Each WASM benchmark runs large batches (64k&ndash;1M ops, interleaved AB/BA) so timer quantization stays under ~1%.</li>
             <li><strong>WASM SIMD128 (4-wide) vs. Native AVX2 (8-wide):</strong> Your browser executes 128-bit WASM SIMD128 without hardware FMA. Native Linux builds execute 256-bit AVX2 + FMA (shown side-by-side via the Native AVX2 Reference snapshot).</li>
             <li><strong>No RDTSC, PMU, or Core Pinning:</strong> WebAssembly cannot read CPU cycle counters, Linux <code>perf_event_open</code> counters (IPC / branch misses), or pin threads to physical cores—so <strong>2-Core SPSC Ring Burst</strong> displays the Native AVX2 measurement only.</li>
-            <li><strong>Publication-Grade Numbers:</strong> For cycle-accurate RDTSC + PMU benchmarking, build and run <code>./build-release/examples/benchmarks/l0_benchmarks --pmu</code> natively.</li>
+            <li><strong>Publication-Grade Numbers:</strong> For cycle-accurate RDTSC + PMU benchmarking, build and run <code>./build-release/examples/benchmarks/l01q_benchmarks --pmu</code> natively.</li>
           </ul>
         </details>
 
@@ -209,7 +209,7 @@
           <div class="card">
             <div class="k">Live WASM Geomean</div>
             <div id="statWasmGeo" class="v" style="color:var(--accent)">&mdash;</div>
-            <div class="sub">L0 vs. C++ Baseline</div>
+            <div class="sub">L01Q vs. C++ Baseline</div>
           </div>
           <div class="card">
             <div class="k">Native AVX2 Geomean</div>
@@ -246,7 +246,7 @@
   </div>
 </div>
 
-<script src="./l0_benchmarks.js"></script>
+<script src="./l01q_benchmarks.js"></script>
 <script>
 let Mod = null;
 let registry = [];
@@ -340,10 +340,10 @@ function renderList() {
     const maxMops = Math.max(
       wr?.ran ? wr.baseline_mops : 0,
       wr?.ran && wr.has_std ? wr.std_mops : 0,
-      wr?.ran ? wr.l0_mops : 0,
+      wr?.ran ? wr.l01q_mops : 0,
       nr ? nr.baseline_mops : 0,
       nr && nr.has_std ? nr.std_mops : 0,
-      nr ? nr.l0_mops : 0,
+      nr ? nr.l01q_mops : 0,
       1e-6
     );
     const pct = v => `${Math.max(2, Math.min(100, (v / maxMops) * 100)).toFixed(1)}%`;
@@ -380,9 +380,9 @@ function renderList() {
       }
       barsHtml += `
         <div class="bar-row">
-          <span class="bar-lbl">WASM ${esc(m.l0_label)}</span>
-          <div class="bar-track"><div class="bar-fill l0" style="width:${pct(wr.l0_mops)}"></div></div>
-          <span class="bar-val">${fmtNum(wr.l0_mops)} ${esc(m.unit)}</span>
+          <span class="bar-lbl">WASM ${esc(m.l01q_label)}</span>
+          <div class="bar-track"><div class="bar-fill l0" style="width:${pct(wr.l01q_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(wr.l01q_mops)} ${esc(m.unit)}</span>
         </div>`;
     }
     if (nr) {
@@ -402,15 +402,15 @@ function renderList() {
       }
       barsHtml += `
         <div class="bar-row">
-          <span class="bar-lbl">AVX2 ${esc(m.l0_label)}</span>
-          <div class="bar-track"><div class="bar-fill nat" style="width:${pct(nr.l0_mops)}"></div></div>
-          <span class="bar-val">${fmtNum(nr.l0_mops)} ${esc(m.unit)}</span>
+          <span class="bar-lbl">AVX2 ${esc(m.l01q_label)}</span>
+          <div class="bar-track"><div class="bar-fill nat" style="width:${pct(nr.l01q_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(nr.l01q_mops)} ${esc(m.unit)}</span>
         </div>`;
     }
 
     const note = wr?.ran ? wr.accuracy_note : (nr ? `Native ref: ${nr.accuracy_note}` : 'Not run in browser yet');
     const roofTxt = (nr?.roofline_note) ? ` · ${nr.roofline_note}` : ((wr?.roofline_note) ? ` · ${wr.roofline_note}` : '');
-    const pmuTxt = (nr?.has_pmu) ? ` · AVX2 IPC ${nr.baseline_ipc.toFixed(2)}→${nr.l0_ipc.toFixed(2)} · bmiss ${nr.baseline_branch_misses}→${nr.l0_branch_misses}` : '';
+    const pmuTxt = (nr?.has_pmu) ? ` · AVX2 IPC ${nr.baseline_ipc.toFixed(2)}→${nr.l01q_ipc.toFixed(2)} · bmiss ${nr.baseline_branch_misses}→${nr.l01q_branch_misses}` : '';
 
     html += `
       <div class="brow ${m.id === selectedId ? 'active' : ''}" data-id="${esc(m.id)}">
@@ -456,23 +456,23 @@ function getInspect(m) {
   return inspectCache[m.id];
 }
 
-const GH_BASE = 'https://github.com/j6c-001/L0/blob/main/';
+const GH_BASE = 'https://github.com/j6c-001/L01Q/blob/main/';
 const BENCH_LINKS = {
-  isqrt_u64:        { line: 164, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
-  powmod_const:     { line: 194, hdr: 'include/l0/magic_div.h',  hdrLbl: 'magic_div.h' },
-  mat4_vec4:        { line: 223, hdr: 'include/l0/batch.h',      hdrLbl: 'batch.h' },
-  collatz_sweep:    { line: 253, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
-  binary_gcd:       { line: 291, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
-  sieve_3tier:      { line: 344, hdr: 'examples/daves_garage_primes/PrimeL0.cpp', hdrLbl: 'Dave\'s Garage PrimeL0.cpp' },
-  pascal_rodata:    { line: 470, hdr: 'include/l0/compiler.h',   hdrLbl: 'compiler.h' },
-  fee_risk_u64:     { line: 509, hdr: 'include/l0/magic_div.h',  hdrLbl: 'magic_div.h' },
-  black_scholes:    { line: 538, hdr: 'include/l0/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../itch_pipeline/', demoLbl: 'ITCH + Options Demo' },
-  lut2d_bicubic:    { line: 580, hdr: 'include/l0/lut2d.h',      hdrLbl: 'lut2d.h' },
-  sdf_raymarch:     { line: 612, hdr: 'include/l0/exec_simd_f32.h', hdrLbl: 'exec_simd_f32.h', demo: '../trench_runner/', demoLbl: 'Trench Runner Demo' },
-  audio_waveshaper: { line: 653, hdr: 'include/l0/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../audio_viz/', demoLbl: 'Audio Viz Demo' },
-  wire_risk_map:    { line: 682, hdr: 'include/l0/map.h',        hdrLbl: 'map.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
-  spsc_ring_burst:  { line: 708, hdr: 'include/l0/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
-  spsc_ping_pong:   { line: 708, hdr: 'include/l0/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' }
+  isqrt_u64:        { line: 164, hdr: 'include/l01q/branchless.h', hdrLbl: 'branchless.h' },
+  powmod_const:     { line: 194, hdr: 'include/l01q/magic_div.h',  hdrLbl: 'magic_div.h' },
+  mat4_vec4:        { line: 223, hdr: 'include/l01q/batch.h',      hdrLbl: 'batch.h' },
+  collatz_sweep:    { line: 253, hdr: 'include/l01q/branchless.h', hdrLbl: 'branchless.h' },
+  binary_gcd:       { line: 291, hdr: 'include/l01q/branchless.h', hdrLbl: 'branchless.h' },
+  sieve_3tier:      { line: 344, hdr: 'examples/daves_garage_primes/PrimeL01Q.cpp', hdrLbl: 'Dave\'s Garage PrimeL01Q.cpp' },
+  pascal_rodata:    { line: 470, hdr: 'include/l01q/compiler.h',   hdrLbl: 'compiler.h' },
+  fee_risk_u64:     { line: 509, hdr: 'include/l01q/magic_div.h',  hdrLbl: 'magic_div.h' },
+  black_scholes:    { line: 538, hdr: 'include/l01q/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../itch_pipeline/', demoLbl: 'ITCH + Options Demo' },
+  lut2d_bicubic:    { line: 580, hdr: 'include/l01q/lut2d.h',      hdrLbl: 'lut2d.h' },
+  sdf_raymarch:     { line: 612, hdr: 'include/l01q/exec_simd_f32.h', hdrLbl: 'exec_simd_f32.h', demo: '../trench_runner/', demoLbl: 'Trench Runner Demo' },
+  audio_waveshaper: { line: 653, hdr: 'include/l01q/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../audio_viz/', demoLbl: 'Audio Viz Demo' },
+  wire_risk_map:    { line: 682, hdr: 'include/l01q/map.h',        hdrLbl: 'map.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
+  spsc_ring_burst:  { line: 708, hdr: 'include/l01q/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
+  spsc_ping_pong:   { line: 708, hdr: 'include/l01q/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' }
 };
 
 function studioUrlFor(src) {
@@ -485,7 +485,7 @@ function renderInspector() {
   const wr = wasmResults[m.id];
   const nr = nativeRef?.results?.[m.id];
 
-  // Top pane: always show L0 Kernel source + compile-time audit strip + direct links
+  // Top pane: always show L01Q Kernel source + compile-time audit strip + direct links
   const a = m.audit;
   const hasAudit = a && a.instrs > 0;
   const lnk = BENCH_LINKS[m.id] || {};
@@ -497,7 +497,7 @@ function renderInspector() {
     linksHtml += `<a href="${GH_BASE}${lnk.hdr}" target="_blank" rel="noopener">${esc(lnk.hdrLbl)} &#8599;</a>`;
   }
   if (hasAudit) {
-    linksHtml += `<a href="${studioUrlFor(m.l0_source)}" target="_blank" rel="noopener">Open in L0 Studio &#8599;</a>`;
+    linksHtml += `<a href="${studioUrlFor(m.l01q_source)}" target="_blank" rel="noopener">Open in L01Q Studio &#8599;</a>`;
   }
   if (lnk.demo) {
     linksHtml += `<a class="demo-lnk" href="${lnk.demo}">${esc(lnk.demoLbl)} &rarr;</a>`;
@@ -510,26 +510,26 @@ function renderInspector() {
       <span class="apill">magic_divs<strong>${a.magic_divs}</strong></span>
       <span class="apill">selects<strong>${a.selects}</strong></span>
       <span class="apill">unrolled<strong>${a.unrolled_iters}</strong></span>
-    </div>` : `<span class="badge accent">Header-only C++23 Primitive (include/l0/ring.h)</span>`;
+    </div>` : `<span class="badge accent">Header-only C++23 Primitive (include/l01q/ring.h)</span>`;
   $('inspTop').innerHTML = `
     <div class="insp-top-hdr">
       <span style="font-weight:700;font-size:13px;color:#f8fafc">${esc(m.name)}</span>
-      <span class="badge accent">L0 Source</span>
+      <span class="badge accent">L01Q Source</span>
     </div>
     <div class="insp-links">${linksHtml}</div>
     ${auditHtml}
-    <pre class="code">${esc(m.l0_source)}</pre>`;
+    <pre class="code">${esc(m.l01q_source)}</pre>`;
 
   // Bottom pane: tabbed Generated C++ / IR / Baseline C++ / AVX2 vs WASM
   if (activeTab === 'gencpp') {
     const insp = getInspect(m);
     $('inspBody').innerHTML = `
       <div style="display:flex;align-items:center;gap:8px">
-        <span style="font-weight:700;font-size:12.5px">Generated C++23 (l0::emit_cpp)</span>
+        <span style="font-weight:700;font-size:12.5px">Generated C++23 (l01q::emit_cpp)</span>
         <div class="spacer"></div>
         <button id="btnCopyInsp">Copy C++</button>
       </div>
-      <div style="font-size:11px;color:var(--muted)">Standalone straight-line C++23 emitted from the compiled L0 IR above.</div>
+      <div style="font-size:11px;color:var(--muted)">Standalone straight-line C++23 emitted from the compiled L01Q IR above.</div>
       <pre class="code">${esc(insp.cpp)}</pre>`;
     $('btnCopyInsp').onclick = async () => {
       await navigator.clipboard.writeText(insp.cpp);
@@ -540,7 +540,7 @@ function renderInspector() {
     const insp = getInspect(m);
     $('inspBody').innerHTML = `
       <div style="display:flex;align-items:center;gap:8px">
-        <span style="font-weight:700;font-size:12.5px">Disassembled L0 IR (l0::dump_ir)</span>
+        <span style="font-weight:700;font-size:12.5px">Disassembled L01Q IR (l01q::dump_ir)</span>
         <div class="spacer"></div>
         <button id="btnCopyInsp">Copy IR</button>
       </div>
@@ -554,7 +554,7 @@ function renderInspector() {
   } else if (activeTab === 'cpp') {
     $('inspBody').innerHTML = `
       <div style="font-weight:700;font-size:13.5px">Baseline: ${esc(m.baseline_label)}</div>
-      <div style="font-size:11.5px;color:var(--muted)">Compiled with <code>-O3</code> in the same binary, timed via interleaved AB/BA rounds with <code>l0::do_not_optimize()</code>.</div>
+      <div style="font-size:11.5px;color:var(--muted)">Compiled with <code>-O3</code> in the same binary, timed via interleaved AB/BA rounds with <code>l01q::do_not_optimize()</code>.</div>
       <pre class="code">${esc(m.cpp_source)}</pre>`;
   } else {
     $('inspBody').innerHTML = `
@@ -562,12 +562,12 @@ function renderInspector() {
       <table class="cmp-table">
         <tr><th>Metric</th><th>Live WASM SIMD128</th><th>Native AVX2 Ref</th></tr>
         <tr><td>Baseline (${esc(m.unit)})</td><td>${wr?.ran ? fmtNum(wr.baseline_mops) : '—'}</td><td>${nr ? fmtNum(nr.baseline_mops) : '—'}</td></tr>
-        <tr><td>L0 (${esc(m.unit)})</td><td>${wr?.ran ? fmtNum(wr.l0_mops) : '—'}</td><td>${nr ? fmtNum(nr.l0_mops) : '—'}</td></tr>
+        <tr><td>L01Q (${esc(m.unit)})</td><td>${wr?.ran ? fmtNum(wr.l01q_mops) : '—'}</td><td>${nr ? fmtNum(nr.l01q_mops) : '—'}</td></tr>
         <tr><td>Baseline ns/op</td><td>${wr?.ran ? wr.baseline_ns.toFixed(2) : '—'}</td><td>${nr ? nr.baseline_ns.toFixed(2) : '—'}</td></tr>
-        <tr><td>L0 ns/op</td><td>${wr?.ran ? wr.l0_ns.toFixed(2) : '—'}</td><td>${nr ? nr.l0_ns.toFixed(2) : '—'}</td></tr>
-        <tr><td>Cycles/op (Base → L0)</td><td>N/A (no RDTSC)</td><td>${nr && nr.l0_cyc > 0 ? `${nr.baseline_cyc.toFixed(1)} → ${nr.l0_cyc.toFixed(1)}` : '—'}</td></tr>
+        <tr><td>L01Q ns/op</td><td>${wr?.ran ? wr.l01q_ns.toFixed(2) : '—'}</td><td>${nr ? nr.l01q_ns.toFixed(2) : '—'}</td></tr>
+        <tr><td>Cycles/op (Base → L01Q)</td><td>N/A (no RDTSC)</td><td>${nr && nr.l01q_cyc > 0 ? `${nr.baseline_cyc.toFixed(1)} → ${nr.l01q_cyc.toFixed(1)}` : '—'}</td></tr>
         <tr><td>Speedup</td><td><strong>${wr?.ran ? wr.speedup.toFixed(2) + 'x' : '—'}</strong></td><td><strong style="color:var(--green)">${nr ? nr.speedup.toFixed(2) + 'x' : '—'}</strong></td></tr>
-        <tr><td>PMU IPC (Base → L0)</td><td>N/A</td><td>${nr?.has_pmu ? `${nr.baseline_ipc.toFixed(2)} → ${nr.l0_ipc.toFixed(2)}` : 'N/A'}</td></tr>
+        <tr><td>PMU IPC (Base → L01Q)</td><td>N/A</td><td>${nr?.has_pmu ? `${nr.baseline_ipc.toFixed(2)} → ${nr.l01q_ipc.toFixed(2)}` : 'N/A'}</td></tr>
         <tr><td>Verification</td><td>${wr?.ran ? (wr.verified ? 'PASS' : 'FAIL') : '—'}</td><td>${nr ? (nr.verified ? 'PASS' : 'FAIL') : '—'}</td></tr>
       </table>
       ${nativeRef ? `<div style="font-size:11px;color:var(--muted)">Native Ref: ${esc(nativeRef.cpu)} · ${esc(nativeRef.isa)} · ${esc(nativeRef.compiler)}</div>` : ''}`;
@@ -603,15 +603,15 @@ async function runIndices(indices) {
 }
 
 function buildMarkdown() {
-  let md = `### L0 Formal Throughput Benchmarks\n`;
+  let md = `### L01Q Formal Throughput Benchmarks\n`;
   if (nativeRef) md += `- **Native Ref:** ${nativeRef.cpu} | ${nativeRef.isa} | ${nativeRef.compiler}\n`;
   md += `- **Browser:** Live WebAssembly SIMD128 (scale ${$('scaleSel').value}x)\n\n`;
-  md += `| Category | Benchmark | Unit | WASM Base | WASM L0 | WASM Speedup | AVX2 Base | AVX2 L0 | AVX2 Speedup |\n`;
+  md += `| Category | Benchmark | Unit | WASM Base | WASM L01Q | WASM Speedup | AVX2 Base | AVX2 L01Q | AVX2 Speedup |\n`;
   md += `| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n`;
   for (const m of registry) {
     const w = wasmResults[m.id];
     const n = nativeRef?.results?.[m.id];
-    md += `| ${m.cat_label} | ${m.name} | ${m.unit} | ${w?.ran ? fmtNum(w.baseline_mops) : '—'} | ${w?.ran ? fmtNum(w.l0_mops) : '—'} | ${w?.ran ? '**' + w.speedup.toFixed(2) + 'x**' : '—'} | ${n ? fmtNum(n.baseline_mops) : '—'} | ${n ? fmtNum(n.l0_mops) : '—'} | ${n ? '**' + n.speedup.toFixed(2) + 'x**' : '—'} |\n`;
+    md += `| ${m.cat_label} | ${m.name} | ${m.unit} | ${w?.ran ? fmtNum(w.baseline_mops) : '—'} | ${w?.ran ? fmtNum(w.l01q_mops) : '—'} | ${w?.ran ? '**' + w.speedup.toFixed(2) + 'x**' : '—'} | ${n ? fmtNum(n.baseline_mops) : '—'} | ${n ? fmtNum(n.l01q_mops) : '—'} | ${n ? '**' + n.speedup.toFixed(2) + 'x**' : '—'} |\n`;
   }
   return md;
 }
@@ -621,7 +621,7 @@ function buildCsv() {
   for (const m of registry) {
     const w = wasmResults[m.id];
     const n = nativeRef?.results?.[m.id];
-    csv += `${m.id},${m.category},"${m.name}",${m.unit},${w?.ran ? w.baseline_mops.toFixed(3) : ''},${w?.ran ? w.l0_mops.toFixed(3) : ''},${w?.ran ? w.speedup.toFixed(3) : ''},${n ? n.baseline_mops.toFixed(3) : ''},${n ? n.l0_mops.toFixed(3) : ''},${n ? n.speedup.toFixed(3) : ''}\n`;
+    csv += `${m.id},${m.category},"${m.name}",${m.unit},${w?.ran ? w.baseline_mops.toFixed(3) : ''},${w?.ran ? w.l01q_mops.toFixed(3) : ''},${w?.ran ? w.speedup.toFixed(3) : ''},${n ? n.baseline_mops.toFixed(3) : ''},${n ? n.l01q_mops.toFixed(3) : ''},${n ? n.speedup.toFixed(3) : ''}\n`;
   }
   return csv;
 }
@@ -655,7 +655,7 @@ $('btnCopyMd').onclick = async () => {
 $('btnExportCsv').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([buildCsv()], { type: 'text/csv' }));
-  a.download = 'l0_benchmarks.csv';
+  a.download = 'l01q_benchmarks.csv';
   a.click();
 };
 
@@ -665,7 +665,7 @@ $('btnExportCsv').onclick = () => {
     if (resp.ok) nativeRef = await resp.json();
   } catch (_) {}
 
-  Mod = await createL0Benchmarks();
+  Mod = await createL01QBenchmarks();
   const regStr = Mod.ccall('bench_registry_json', 'string', [], []);
   registry = JSON.parse(regStr);
   selectedId = registry[0]?.id || null;

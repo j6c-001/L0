@@ -1,4 +1,4 @@
-// L0 Trench Runner WebAssembly Bridge
+// L01Q Trench Runner WebAssembly Bridge
 // Runs the exact consteval 18-step SDF raymarcher `trench::kRaymarchPixel` into an RGBA8 buffer.
 
 #include "../kernels.h"
@@ -11,9 +11,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#define L0_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define L01Q_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 #else
-#define L0_EXPORT extern "C"
+#define L01Q_EXPORT extern "C"
 #endif
 
 namespace {
@@ -49,7 +49,7 @@ void init_rays() {
 
 } // namespace
 
-L0_EXPORT void trench_reset() {
+L01Q_EXPORT void trench_reset() {
     init_rays();
     g_sx = 0.0f; g_sy = 0.2f; g_sz = 0.0f;
     g_vx = 0.0f; g_vy = 0.0f;
@@ -58,13 +58,13 @@ L0_EXPORT void trench_reset() {
     g_dead = false;
 }
 
-L0_EXPORT int trench_width()  { return kW; }
-L0_EXPORT int trench_height() { return kH; }
-L0_EXPORT int trench_dead()   { return g_dead ? 1 : 0; }
-L0_EXPORT float trench_dist() { return g_dist; }
-L0_EXPORT float trench_speed() { return g_speed; }
+L01Q_EXPORT int trench_width()  { return kW; }
+L01Q_EXPORT int trench_height() { return kH; }
+L01Q_EXPORT int trench_dead()   { return g_dead ? 1 : 0; }
+L01Q_EXPORT float trench_dist() { return g_dist; }
+L01Q_EXPORT float trench_speed() { return g_speed; }
 
-L0_EXPORT uint8_t* trench_step(float dt, int in_left, int in_right, int in_up, int in_down, int in_fire) {
+L01Q_EXPORT uint8_t* trench_step(float dt, int in_left, int in_right, int in_up, int in_down, int in_fire) {
     init_rays();
     dt = std::clamp(dt, 0.001f, 0.05f);
     g_flash = std::max(0.0f, g_flash - dt * 2.5f);
@@ -97,11 +97,11 @@ L0_EXPORT uint8_t* trench_step(float dt, int in_left, int in_right, int in_up, i
         }
     }
 
-    // Run L0 consteval 18-step SDF raymarcher across all 320x180 pixels!
-    l0::run_soa<l0::SimdF32>(
+    // Run L01Q consteval 18-step SDF raymarcher across all 320x180 pixels!
+    l01q::run_soa<l01q::SimdF32>(
         trench::kRaymarchPixel, kPix,
-        l0::soa_fields(l0::soa_in<"dx">(g_rdx.data()), l0::soa_in<"dy">(g_rdy.data()), l0::soa_in<"dz">(g_rdz.data())),
-        l0::soa_fields(l0::soa_out<"r">(g_out_r.data()), l0::soa_out<"g">(g_out_g.data()), l0::soa_out<"b">(g_out_b.data())),
+        l01q::soa_fields(l01q::soa_in<"dx">(g_rdx.data()), l01q::soa_in<"dy">(g_rdy.data()), l01q::soa_in<"dz">(g_rdz.data())),
+        l01q::soa_fields(l01q::soa_out<"r">(g_out_r.data()), l01q::soa_out<"g">(g_out_g.data()), l01q::soa_out<"b">(g_out_b.data())),
         g_sx, g_sy, g_sz, g_bx, g_by, g_bz, g_bolt_on);
 
     for (int i = 0; i < kPix; ++i) {
