@@ -28,6 +28,9 @@ std::string json_escape(std::string_view s) {
 std::string g_registry_json;
 std::string g_last_result_json;
 std::string g_inspect_json;
+std::string g_roofline_json;
+l0bench::RooflineMetrics g_roofline{};
+bool g_roofline_ready = false;
 
 template <typename Prog>
 void fill_ir_cpp(const Prog& prog, std::string& ir_out, std::string& cpp_out) {
@@ -106,14 +109,32 @@ const char* bench_registry_json() {
 }
 
 EMSCRIPTEN_KEEPALIVE
+const char* bench_roofline_json() {
+    if (!g_roofline_ready) {
+        g_roofline = l0bench::measure_roofline();
+        g_roofline_ready = true;
+    }
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(2)
+       << "{\"stream_triad_gbs\":" << g_roofline.stream_triad_gbs
+       << ",\"peak_fma_gflops\":" << g_roofline.peak_fma_gflops << "}";
+    g_roofline_json = os.str();
+    return g_roofline_json.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
 const char* bench_run_json(int index, double scale) {
     const auto& reg = l0bench::registry();
     if (index < 0 || static_cast<std::size_t>(index) >= reg.size()) {
         g_last_result_json = "{\"error\":\"index out of range\"}";
         return g_last_result_json.c_str();
     }
+    if (!g_roofline_ready) {
+        g_roofline = l0bench::measure_roofline();
+        g_roofline_ready = true;
+    }
     const auto& m = reg[static_cast<std::size_t>(index)];
-    auto r = l0bench::run_benchmark(m.id, scale, false);
+    auto r = l0bench::run_benchmark(m.id, scale, false, &g_roofline);
     std::ostringstream os;
     os << std::fixed << std::setprecision(3)
        << "{"
@@ -125,6 +146,12 @@ const char* bench_run_json(int index, double scale) {
        << "\"baseline_ns\":" << r.baseline_ns << ","
        << "\"l0_ns\":" << r.l0_ns << ","
        << "\"speedup\":" << r.speedup << ","
+       << "\"has_std\":" << (r.has_std ? "true" : "false") << ","
+       << "\"std_label\":\"" << json_escape(r.std_label) << "\","
+       << "\"std_mops\":" << r.std_mops << ","
+       << "\"std_ns\":" << r.std_ns << ","
+       << "\"speedup_vs_std\":" << r.speedup_vs_std << ","
+       << "\"roofline_note\":\"" << json_escape(r.roofline_note) << "\","
        << "\"total_ops\":" << r.total_ops << ","
        << "\"accuracy_note\":\"" << json_escape(r.accuracy_note) << "\""
        << "}";

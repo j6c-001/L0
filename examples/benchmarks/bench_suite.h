@@ -10,12 +10,24 @@
 //   - Systems (2): wire_risk_map, spsc_ring_burst (native multi-core only)
 // =============================================================================
 
+#include "baseline_fastmath.h"
+
 #include <l0/l0.h>
 #include <l0/batch.h>
 #include <l0/bench.h>
 #include <l0/map.h>
 #include <l0/ring.h>
 #include <l0/thread.h>
+
+#if defined(L0_BENCH_HAS_RIGTORP)
+#include <rigtorp/SPSCQueue.h>
+#endif
+#if defined(L0_BENCH_HAS_ANKERL)
+#include <ankerl/unordered_dense.h>
+#endif
+#if defined(L0_BENCH_HAS_GLM)
+#include <glm/glm.hpp>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -65,6 +77,14 @@ struct BenchOutcome {
     double speedup = 1.0;
     uint64_t total_ops = 0;
     std::string accuracy_note;
+    // Optional 3rd Known Standard baseline (e.g. libmvec/-ffast-math, rigtorp::SPSCQueue, ankerl::unordered_dense, GLM)
+    bool has_std = false;
+    std::string std_label;
+    double std_mops = 0.0;
+    double std_ns = 0.0;
+    double speedup_vs_std = 1.0;
+    // Hardware roofline / standard leaderboard note (e.g. % of STREAM GB/s, GFLOP/s, Dave's Garage passes/5s)
+    std::string roofline_note;
     // Optional Linux PMU metrics (native only, --pmu)
     bool has_pmu = false;
     double baseline_ipc = 0.0;
@@ -848,7 +868,7 @@ inline const std::vector<BenchMeta>& registry() {
         {
             "lut2d_bicubic", "2D Bicubic Vol Surface Eval (SoA)", "finance", "Finance & Quant",
             "M evals/s", "C++ Scalar Bicubic", "L0 SimdF32 Bicubic",
-            "16-term 2D bicubic Chebyshev surface polynomial (nested Horner FMAs) across contiguous SoA batches.",
+            "16-term 2D bicubic Chebyshev surface polynomial (nested Horner FMAs) across contiguous SoA batches (default Streams=1 matches -ffast-math 1.0x).",
             kSrcBicubic2D.view(),
             "double r0 = 0.2200 + x*(-0.085 + x*(0.042 - 0.008*x));\n"
             "double r1 = -0.031 + x*( 0.019 + x*(-0.007 + 0.0015*x));\n"
@@ -896,27 +916,58 @@ inline const std::vector<BenchMeta>& registry() {
         },
         {
             "spsc_ring_burst", "2-Core Pinned SPSC Ring Burst (32B)", "systems", "Systems",
-            "M msgs/s", "std::mutex + std::deque", "l0::Ring (SpinWait, 2-core)",
-            "Cache-line-padded lock-free SPSC burst throughput across 2 pinned cores (Native only; browser lacks core pinning).",
-            "// Header-only C++23 lock-free primitive (include/l0/ring.h)\n"
-            "l0::Ring<RingTickMsg, {\n"
-            "    .capacity = 4096,\n"
-            "    .pad_bytes = 128,\n"
-            "    .overflow = l0::OverflowPolicy::SpinWait\n"
-            "}> ring;",
+            "M msgs/s", "std::mutex + std::deque", "l0::Ring (single-item)",
+            "Sustained 2-core burst: apples-to-apples single-item try_push/try_pop vs rigtorp::SPSCQueue, plus l0::Ring bulk claim_batch/peek_batch throughput reported in notes.",
+            "// Single-item apples-to-apples vs rigtorp::SPSCQueue:\n"
+            "l0::Ring<RingTickMsg, l0::RingPreset::Balanced(4096, l0::OverflowPolicy::SpinWait)> ring;\n"
+            "// Plus zero-copy bulk span API (claim_batch/publish, peek_batch/consume):\n"
+            "l0::Ring<RingTickMsg, l0::RingPreset::MaxThroughput(4096, l0::OverflowPolicy::SpinWait)> bulk_ring;",
             "// Baseline: mutex-guarded std::deque\n"
             "std::lock_guard<std::mutex> lk(mtx);\n"
             "q.push_back(msg);",
+            l0::AuditReport{}, false
+        },
+        {
+            "spsc_ping_pong", "2-Core SPSC 1-Way Ping-Pong (32B)", "systems", "Systems",
+            "M hops/s", "std::mutex + std::deque", "l0::Ring (UltraLowLatency)",
+            "2-core pinned 1-way RTT latency test: shows why l0::Ring's 1-cache-line inline_seq preset trades burst bandwidth for lower 1-way handoff latency vs head/tail queues.",
+            "// 1-cache-line {seq, T} handoff (no separate head/tail cache-line bounce):\n"
+            "l0::Ring<RingTickMsg, l0::RingPreset::UltraLowLatency(1024, l0::OverflowPolicy::SpinWait)> r01, r10;",
+            "// Known Std (when -DL0_BENCH_EXTERNAL=ON): rigtorp::SPSCQueue\n"
+            "// Baseline: std::mutex + std::deque ping-pong across cores 0 <-> 1",
             l0::AuditReport{}, false
         }
     };
     return kReg;
 }
 
+// Helper to measure a 3rd Known Standard baseline cleanly
+template <typename FnStd>
+inline void measure_standard(
+    std::string_view label, int rounds, uint64_t ops_per_round,
+    FnStd&& fn_std, BenchOutcome& out) noexcept {
+    fn_std(); // warmup
+    double ns = 0.0;
+    for (int r = 0; r < rounds; ++r) {
+        const auto t0 = std::chrono::steady_clock::now();
+        fn_std();
+        const auto t1 = std::chrono::steady_clock::now();
+        ns += std::chrono::duration<double, std::nano>(t1 - t0).count();
+    }
+    const double total_ops = static_cast<double>(rounds) * static_cast<double>(ops_per_round);
+    out.has_std = true;
+    out.std_label = std::string(label);
+    out.std_ns = ns / total_ops;
+    out.std_mops = (out.std_ns > 0.0) ? (1000.0 / out.std_ns) : 0.0;
+    out.speedup_vs_std = (out.l0_ns > 0.0) ? (out.std_ns / out.l0_ns) : 1.0;
+}
+
 // =============================================================================
 // Benchmark Execution Dispatcher
 // =============================================================================
-inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool enable_pmu = false) {
+inline BenchOutcome run_benchmark(
+    std::string_view id, double scale = 1.0, bool enable_pmu = false,
+    const RooflineMetrics* roof = nullptr) {
     BenchOutcome out{};
     out.id = std::string(id);
     const double sc = std::clamp(scale, 0.1, 4.0);
@@ -1034,6 +1085,38 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
                                    l0::soa_out<"oz">(oz_l.data()), l0::soa_out<"ow">(ow_l.data())));
                 l0::do_not_optimize(ox_l[0]);
             }, out);
+
+#if defined(L0_BENCH_HAS_GLM)
+        {
+            const glm::mat4 M(
+                glm::vec4( 0.8660254f,  0.5000000f, -0.1250000f,  0.0500000f),
+                glm::vec4(-0.5000000f,  0.8660254f,  0.2500000f, -0.0250000f),
+                glm::vec4( 0.1250000f, -0.2500000f,  0.9600000f,  0.1000000f),
+                glm::vec4( 1.5000000f, -0.7500000f,  0.2500000f,  1.0000000f)
+            );
+            std::vector<glm::vec4> vin(N), vout(N);
+            for (int i = 0; i < N; ++i) vin[i] = glm::vec4(x[i], y[i], z[i], w[i]);
+            measure_standard("GLM mat4*vec4 (AoS)", kRounds, static_cast<uint64_t>(N), [&] {
+                for (int i = 0; i < N; ++i) vout[i] = M * vin[i];
+                l0::do_not_optimize(vout[0].x);
+            }, out);
+        }
+#else
+        measure_standard("C++ -ffast-math + omp simd", kRounds, static_cast<uint64_t>(N), [&] {
+            fastmath_mat4_vec4(N, x.data(), y.data(), z.data(), w.data(),
+                               ox_b.data(), oy_b.data(), oz_b.data(), ow_b.data());
+            l0::do_not_optimize(ox_b[0]);
+        }, out);
+#endif
+        {
+            const double gbs = out.l0_mops * 32.0 / 1000.0; // 4 in + 4 out floats = 32B/vec
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gbs << " GB/s";
+            if (roof && roof->stream_triad_gbs > 0.0) {
+                rs << " (" << std::setprecision(0) << (gbs / roof->stream_triad_gbs * 100.0) << "% STREAM)";
+            }
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1118,6 +1201,21 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
                 uint64_t r = sieve_tier3_segmented_wheel(limit);
                 l0::do_not_optimize(r);
             }, out);
+
+        measure_standard("Tier 2: Odds-Only Bitpack", kRounds, limit, [&] {
+            uint64_t r = sieve_tier2_bitpacked(limit);
+            l0::do_not_optimize(r);
+        }, out);
+
+        // Dave's Garage Primes standard metric: passes per 5 seconds at N=1,000,000
+        const double pass_ms = (out.l0_ns * static_cast<double>(limit)) / 1e6;
+        if (pass_ms > 0.0) {
+            const double passes_5s = 5000.0 / pass_ms;
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(0) << passes_5s
+               << " passes/5s (Dave's Garage @ N=" << limit << ")";
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1231,6 +1329,20 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
                     l0::soa_fields(l0::soa_out<"price">(out_l.data())));
                 l0::do_not_optimize(out_l[0]);
             }, out);
+
+        measure_standard("C++ -ffast-math + libmvec", kRounds, static_cast<uint64_t>(N), [&] {
+            fastmath_black_scholes(N, s.data(), k.data(), r.data(), v.data(), t.data(), out_b.data());
+            l0::do_not_optimize(out_b[0]);
+        }, out);
+        {
+            const double gflops = out.l0_mops * 45.0 / 1000.0;
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gflops << " GFLOP/s";
+            if (roof && roof->peak_fma_gflops > 0.0) {
+                rs << " (" << std::setprecision(0) << (gflops / roof->peak_fma_gflops * 100.0) << "% FMA peak)";
+            }
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1266,6 +1378,20 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
                     l0::soa_fields(l0::soa_out<"vol">(out_l.data())));
                 l0::do_not_optimize(out_l[0]);
             }, out);
+
+        measure_standard("C++ -ffast-math + omp simd", kRounds, static_cast<uint64_t>(N), [&] {
+            fastmath_bicubic(N, u.data(), v.data(), out_b.data());
+            l0::do_not_optimize(out_b[0]);
+        }, out);
+        {
+            const double gbs = out.l0_mops * 12.0 / 1000.0; // 2 in + 1 out float = 12B/eval
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gbs << " GB/s";
+            if (roof && roof->stream_triad_gbs > 0.0) {
+                rs << " (" << std::setprecision(0) << (gbs / roof->stream_triad_gbs * 100.0) << "% STREAM)";
+            }
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1304,6 +1430,20 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
                     l0::soa_fields(l0::soa_out<"dist">(out_l.data())));
                 l0::do_not_optimize(out_l[0]);
             }, out);
+
+        measure_standard("C++ -ffast-math + libmvec", kRounds, static_cast<uint64_t>(N), [&] {
+            fastmath_sdf_raymarch(N, dx.data(), dy.data(), dz.data(), out_b.data());
+            l0::do_not_optimize(out_b[0]);
+        }, out);
+        {
+            const double gflops = out.l0_mops * 336.0 / 1000.0;
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gflops << " GFLOP/s";
+            if (roof && roof->peak_fma_gflops > 0.0) {
+                rs << " (" << std::setprecision(0) << (gflops / roof->peak_fma_gflops * 100.0) << "% FMA peak)";
+            }
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1341,6 +1481,20 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
         ss << "max err " << std::scientific << std::setprecision(1) << max_err
            << " (" << std::fixed << std::setprecision(0) << x_rt << "x RT @ 48kHz)";
         out.accuracy_note = ss.str();
+
+        measure_standard("C++ -ffast-math + libmvec", kRounds, static_cast<uint64_t>(N), [&] {
+            fastmath_waveshaper(N, in_s.data(), out_b.data());
+            l0::do_not_optimize(out_b[0]);
+        }, out);
+        {
+            const double gflops = out.l0_mops * 24.0 / 1000.0;
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gflops << " GFLOP/s";
+            if (roof && roof->peak_fma_gflops > 0.0) {
+                rs << " (" << std::setprecision(0) << (gflops / roof->peak_fma_gflops * 100.0) << "% FMA peak)";
+            }
+            out.roofline_note = rs.str();
+        }
         return out;
     }
 
@@ -1404,6 +1558,34 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
         measure_interleaved(kRounds, N, enable_pmu,
             [&] { uint64_t r = run_std(); l0::do_not_optimize(r); },
             [&] { uint64_t r = run_l0();  l0::do_not_optimize(r); }, out);
+
+#if defined(L0_BENCH_HAS_ANKERL)
+        {
+            ankerl::unordered_dense::map<uint64_t, RiskLimitRec> dense_map;
+            dense_map.reserve(64);
+            for (std::size_t i = 0; i < kSyms.size(); ++i) {
+                RiskLimitRec rec{50000000ULL + i * 10000000ULL, 5000ULL + i * 500ULL};
+                uint64_t key_u64 = 0;
+                std::memcpy(&key_u64, kSyms[i].bytes.data(), 8);
+                dense_map.emplace(key_u64, rec);
+            }
+            measure_standard("ankerl::unordered_dense", kRounds, N, [&] {
+                uint64_t passed = 0;
+                for (const auto& m : msgs) {
+                    uint64_t key_u64 = 0;
+                    std::memcpy(&key_u64, m.sym.bytes.data(), 8);
+                    auto it = dense_map.find(key_u64);
+                    if (it != dense_map.end()) {
+                        const uint64_t notional = m.qty * m.px_ticks;
+                        if (notional <= it->second.max_notional && m.qty <= it->second.pos_limit) {
+                            ++passed;
+                        }
+                    }
+                }
+                l0::do_not_optimize(passed);
+            }, out);
+        }
+#endif
         return out;
     }
 
@@ -1440,7 +1622,7 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
             return rx_sum;
         };
 
-        auto run_l0_ring = [&]() -> uint64_t {
+        auto run_l0_ring_default = [&]() -> uint64_t {
             using RingT = l0::Ring<RingTickMsg, l0::RingConfig{
                 .capacity = 4096,
                 .pad_bytes = 128,
@@ -1467,27 +1649,265 @@ inline BenchOutcome run_benchmark(std::string_view id, double scale = 1.0, bool 
             return rx_sum;
         };
 
+        // Zero-copy bulk span API (claim_batch/publish + peek_batch/consume)
+        auto run_l0_ring_bulk = [&]() -> uint64_t {
+            using RingT = l0::Ring<RingTickMsg, l0::RingPreset::MaxThroughput(4096, l0::OverflowPolicy::SpinWait)>;
+            auto ring = std::make_unique<RingT>();
+            uint64_t rx_sum = 0;
+            std::thread cons([&] {
+                l0::thread::pin_current_thread(1);
+                uint64_t got = 0;
+                while (got < N) {
+                    auto sp = ring->peek_batch(64);
+                    if (sp.empty()) { l0::cpu_pause(); continue; }
+                    for (const auto& m : sp) rx_sum += m.seq;
+                    got += sp.size();
+                    ring->consume(sp.size());
+                }
+            });
+            std::thread prod([&] {
+                l0::thread::pin_current_thread(0);
+                uint64_t sent = 0;
+                while (sent < N) {
+                    const std::size_t want = static_cast<std::size_t>(std::min<uint64_t>(64, N - sent));
+                    auto sp = ring->claim_batch(want);
+                    if (sp.empty()) { l0::cpu_pause(); continue; }
+                    for (std::size_t k = 0; k < sp.size(); ++k) {
+                        const uint64_t id_seq = sent + k;
+                        sp[k] = RingTickMsg{id_seq, id_seq * 3, 1000 + (id_seq & 63), 100};
+                    }
+                    sent += sp.size();
+                    ring->publish(sp.size());
+                }
+            });
+            prod.join();
+            cons.join();
+            return rx_sum;
+        };
+
         const uint64_t expected = (N * (N - 1)) / 2;
         const auto tb0 = std::chrono::steady_clock::now();
         const uint64_t sb = run_mutex_deque();
         const auto tb1 = std::chrono::steady_clock::now();
+        const auto td0 = std::chrono::steady_clock::now();
+        const uint64_t sd = run_l0_ring_default();
+        const auto td1 = std::chrono::steady_clock::now();
         const auto tl0 = std::chrono::steady_clock::now();
-        const uint64_t sl = run_l0_ring();
+        const uint64_t sl = run_l0_ring_bulk();
+        const auto tl1 = std::chrono::steady_clock::now();
+
+        out.verified = (sb == expected && sd == expected && sl == expected);
+        const double b_ns = std::chrono::duration<double, std::nano>(tb1 - tb0).count() / static_cast<double>(N);
+        const double d_ns = std::chrono::duration<double, std::nano>(td1 - td0).count() / static_cast<double>(N);
+        const double bulk_ns = std::chrono::duration<double, std::nano>(tl1 - tl0).count() / static_cast<double>(N);
+        const double bulk_mops = 1000.0 / bulk_ns;
+        // Report honest single-item l0::Ring as primary (apples-to-apples with rigtorp::SPSCQueue),
+        // and include zero-copy bulk span throughput in accuracy_note.
+        out.baseline_ns = b_ns;
+        out.l0_ns = d_ns;
+        out.baseline_mops = 1000.0 / b_ns;
+        out.l0_mops = 1000.0 / d_ns;
+        out.speedup = b_ns / d_ns;
+        out.total_ops = N;
+        out.ran = true;
+        std::ostringstream ss;
+        const double gbs = out.l0_mops * 32.0 / 1000.0;
+        ss << "exact checksum (" << std::fixed << std::setprecision(1) << gbs
+           << " GB/s; bulk claim/peek: " << bulk_mops << " M/s)";
+        out.accuracy_note = ss.str();
+
+#if defined(L0_BENCH_HAS_RIGTORP)
+        {
+            auto run_rigtorp = [&]() -> uint64_t {
+                rigtorp::SPSCQueue<RingTickMsg> q(4096);
+                uint64_t rx_sum = 0;
+                std::thread cons([&] {
+                    l0::thread::pin_current_thread(1);
+                    for (uint64_t i = 0; i < N; ++i) {
+                        while (!q.front()) l0::cpu_pause();
+                        rx_sum += q.front()->seq;
+                        q.pop();
+                    }
+                });
+                std::thread prod([&] {
+                    l0::thread::pin_current_thread(0);
+                    for (uint64_t i = 0; i < N; ++i) {
+                        q.emplace(RingTickMsg{i, i * 3, 1000 + (i & 63), 100});
+                    }
+                });
+                prod.join();
+                cons.join();
+                return rx_sum;
+            };
+            const auto tr0 = std::chrono::steady_clock::now();
+            const uint64_t sr = run_rigtorp();
+            const auto tr1 = std::chrono::steady_clock::now();
+            out.verified = out.verified && (sr == expected);
+            out.has_std = true;
+            out.std_label = "rigtorp::SPSCQueue";
+            out.std_ns = std::chrono::duration<double, std::nano>(tr1 - tr0).count() / static_cast<double>(N);
+            out.std_mops = 1000.0 / out.std_ns;
+            out.speedup_vs_std = out.std_ns / out.l0_ns;
+        }
+#endif
+        if (roof && roof->stream_triad_gbs > 0.0) {
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << gbs << " GB/s ("
+               << std::setprecision(0) << (gbs / roof->stream_triad_gbs * 100.0) << "% STREAM)";
+            out.roofline_note = rs.str();
+        }
+#else
+        out.ran = false;
+        out.verified = true;
+        out.accuracy_note = "Native multi-core only (see AVX2 reference)";
+#endif
+        return out;
+    }
+
+    // 15. spsc_ping_pong (2-Core SPSC 1-Way Latency / Ping-Pong RTT, Native Multi-Core Only)
+    if (id == "spsc_ping_pong") {
+#if !defined(__EMSCRIPTEN__)
+        const uint64_t kRTTs = static_cast<uint64_t>(100000 * sc);
+        const uint64_t kHops = kRTTs * 2ULL; // 2 one-way hops per RTT
+
+        auto run_mutex_pp = [&]() -> uint64_t {
+            std::mutex m01, m10;
+            std::deque<RingTickMsg> q01, q10;
+            uint64_t sum = 0;
+            std::thread t1([&] {
+                l0::thread::pin_current_thread(1);
+                for (uint64_t i = 0; i < kRTTs; ++i) {
+                    RingTickMsg msg{};
+                    while (true) {
+                        std::lock_guard<std::mutex> lk(m01);
+                        if (!q01.empty()) { msg = q01.front(); q01.pop_front(); break; }
+                    }
+                    msg.seq += 1;
+                    {
+                        std::lock_guard<std::mutex> lk(m10);
+                        q10.push_back(msg);
+                    }
+                }
+            });
+            std::thread t0([&] {
+                l0::thread::pin_current_thread(0);
+                for (uint64_t i = 0; i < kRTTs; ++i) {
+                    {
+                        std::lock_guard<std::mutex> lk(m01);
+                        q01.push_back(RingTickMsg{i, 0, 0, 0});
+                    }
+                    RingTickMsg reply{};
+                    while (true) {
+                        std::lock_guard<std::mutex> lk(m10);
+                        if (!q10.empty()) { reply = q10.front(); q10.pop_front(); break; }
+                    }
+                    sum += reply.seq;
+                }
+            });
+            t0.join();
+            t1.join();
+            return sum;
+        };
+
+        auto run_l0_pp = [&]() -> uint64_t {
+            using RingT = l0::Ring<RingTickMsg, l0::RingPreset::UltraLowLatency(1024, l0::OverflowPolicy::SpinWait)>;
+            auto r01 = std::make_unique<RingT>();
+            auto r10 = std::make_unique<RingT>();
+            uint64_t sum = 0;
+            std::thread t1([&] {
+                l0::thread::pin_current_thread(1);
+                RingTickMsg msg{};
+                for (uint64_t i = 0; i < kRTTs; ++i) {
+                    while (!r01->try_pop(msg)) l0::cpu_pause();
+                    msg.seq += 1;
+                    r10->try_push(msg);
+                }
+            });
+            std::thread t0([&] {
+                l0::thread::pin_current_thread(0);
+                RingTickMsg reply{};
+                for (uint64_t i = 0; i < kRTTs; ++i) {
+                    r01->try_push(RingTickMsg{i, 0, 0, 0});
+                    while (!r10->try_pop(reply)) l0::cpu_pause();
+                    sum += reply.seq;
+                }
+            });
+            t0.join();
+            t1.join();
+            return sum;
+        };
+
+        const uint64_t expected = (kRTTs * (kRTTs + 1)) / 2;
+        const auto tb0 = std::chrono::steady_clock::now();
+        const uint64_t sb = run_mutex_pp();
+        const auto tb1 = std::chrono::steady_clock::now();
+        const auto tl0 = std::chrono::steady_clock::now();
+        const uint64_t sl = run_l0_pp();
         const auto tl1 = std::chrono::steady_clock::now();
 
         out.verified = (sb == expected && sl == expected);
-        const double b_ns = std::chrono::duration<double, std::nano>(tb1 - tb0).count() / static_cast<double>(N);
-        const double l_ns = std::chrono::duration<double, std::nano>(tl1 - tl0).count() / static_cast<double>(N);
+        const double b_ns = std::chrono::duration<double, std::nano>(tb1 - tb0).count() / static_cast<double>(kHops);
+        const double l_ns = std::chrono::duration<double, std::nano>(tl1 - tl0).count() / static_cast<double>(kHops);
         out.baseline_ns = b_ns;
         out.l0_ns = l_ns;
         out.baseline_mops = 1000.0 / b_ns;
         out.l0_mops = 1000.0 / l_ns;
         out.speedup = b_ns / l_ns;
-        out.total_ops = N;
+        out.total_ops = kHops;
         out.ran = true;
+
         std::ostringstream ss;
-        ss << "exact checksum (" << std::fixed << std::setprecision(1) << (out.l0_mops * 32.0 / 1000.0) << " GB/s)";
+        ss << "exact RTT sum (" << std::fixed << std::setprecision(1) << l_ns << " ns 1-way)";
         out.accuracy_note = ss.str();
+
+#if defined(L0_BENCH_HAS_RIGTORP)
+        {
+            auto run_rigtorp_pp = [&]() -> uint64_t {
+                rigtorp::SPSCQueue<RingTickMsg> q01(1024), q10(1024);
+                uint64_t sum = 0;
+                std::thread t1([&] {
+                    l0::thread::pin_current_thread(1);
+                    for (uint64_t i = 0; i < kRTTs; ++i) {
+                        while (!q01.front()) l0::cpu_pause();
+                        RingTickMsg msg = *q01.front();
+                        q01.pop();
+                        msg.seq += 1;
+                        q10.emplace(msg);
+                    }
+                });
+                std::thread t0([&] {
+                    l0::thread::pin_current_thread(0);
+                    for (uint64_t i = 0; i < kRTTs; ++i) {
+                        q01.emplace(RingTickMsg{i, 0, 0, 0});
+                        while (!q10.front()) l0::cpu_pause();
+                        sum += q10.front()->seq;
+                        q10.pop();
+                    }
+                });
+                t0.join();
+                t1.join();
+                return sum;
+            };
+            const auto tr0 = std::chrono::steady_clock::now();
+            const uint64_t sr = run_rigtorp_pp();
+            const auto tr1 = std::chrono::steady_clock::now();
+            out.verified = out.verified && (sr == expected);
+            out.has_std = true;
+            out.std_label = "rigtorp::SPSCQueue";
+            out.std_ns = std::chrono::duration<double, std::nano>(tr1 - tr0).count() / static_cast<double>(kHops);
+            out.std_mops = 1000.0 / out.std_ns;
+            out.speedup_vs_std = out.std_ns / out.l0_ns;
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << "1-way: L0 " << l_ns << " ns vs rigtorp " << out.std_ns << " ns";
+            out.roofline_note = rs.str();
+        }
+#else
+        {
+            std::ostringstream rs;
+            rs << std::fixed << std::setprecision(1) << "1-way handoff: " << l_ns << " ns";
+            out.roofline_note = rs.str();
+        }
+#endif
 #else
         out.ran = false;
         out.verified = true;

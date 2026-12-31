@@ -7,6 +7,7 @@ Each directory under `examples/` is a standalone CMake project that consumes the
 | Project | Path | Description |
 | --- | --- | --- |
 | **Hello L0** | `examples/hello_l0/` | Minimal `consteval`-compiled branchless kernel example |
+| **Formal Throughput Benchmarks** | `examples/benchmarks/` | 14-workload comparison suite (Pure Math, Quant, SIMD/DSP, Systems) with interleaved AB/BA RDTSC, Linux PMU (`--pmu`), `--json`/`--markdown`/`--csv`, and [live WASM UI](https://j6c-001.github.io/L0/benchmarks/) |
 | **L0 REPL** | `examples/l0_repl/` | Interactive REPL with `:load`, `:examples`, `:ir`, `:audit`, `:trace`, `:cpp` + bundled `.l0` kernels |
 | **BVH Skeletal Animation** | `examples/anim_bvh/` | BVH parser/cooker, smallest-three `u64` bitfield quaternion compression, 8-wide AVX2 `SimdF32` NLERP & Crowd FK + `anim_viewer` |
 | **Live Audio Visualizer** | `examples/audio_viz/` | 64-band L0 AVX2 Goertzel spectrum analyzer + 5 hot-reloadable `.l0` visualizer kernels (edit & save live!) |

@@ -87,17 +87,29 @@
   .bar-track { height:14px; background:#090d14; border:1px solid #1e293b; border-radius:4px; overflow:hidden; position:relative; }
   .bar-fill { height:100%; border-radius:3px; transition:width .25s ease; }
   .bar-fill.base { background:#475569; }
+  .bar-fill.std { background:linear-gradient(90deg,#7c3aed,#a78bfa); }
   .bar-fill.l0 { background:linear-gradient(90deg,#0284c7,#38bdf8); }
   .bar-fill.nat { background:linear-gradient(90deg,#059669,#34d399); }
   .bar-val { text-align:right; color:#e2e8f0; white-space:nowrap; }
   .brow-foot { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:7px; padding-top:6px; border-top:1px solid #1b2434; font:11px ui-monospace,monospace; color:var(--muted); }
 
-  /* Right Inspector */
+  /* Right Inspector: L0 Kernel on top, tabbed Generated C++ / IR / Baseline / Comparison underneath */
   .inspector { background:var(--panel); display:flex; flex-direction:column; min-height:0; }
-  .tabs { display:flex; gap:4px; padding:8px 10px; border-bottom:1px solid var(--border); background:#0e1420; flex-wrap:wrap; }
+  .insp-top { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border); max-height:46%; overflow-y:auto; flex-shrink:0; -webkit-overflow-scrolling:touch; }
+  .insp-top-hdr { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .insp-links { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .insp-links a { font-size:11px; color:#7dd3fc; text-decoration:none; padding:2px 7px; border-radius:5px; border:1px solid #1e3a5f; background:#0b1a2e; }
+  .insp-links a:hover { background:#132a47; color:#fff; border-color:var(--accent); }
+  .insp-links a.demo-lnk { color:#6ee7b7; border-color:#134e4a; background:#062c24; }
+  .insp-links a.demo-lnk:hover { background:#0b4438; color:#fff; border-color:var(--green); }
+  .audit-strip { display:flex; gap:5px; flex-wrap:wrap; }
+  .apill { background:var(--bg); border:1px solid var(--border); border-radius:5px; padding:2px 6px; font:10.5px ui-monospace,monospace; color:var(--muted); }
+  .apill strong { color:var(--text); margin-left:3px; }
+  .apill.ok strong { color:var(--green); }
+  .tabs { display:flex; gap:4px; padding:7px 10px; border-bottom:1px solid var(--border); background:#0e1420; flex-wrap:wrap; flex-shrink:0; }
   .tab { padding:4px 8px; border-radius:5px; cursor:pointer; font-size:11.5px; color:var(--muted); border:1px solid transparent; }
   .tab.active { background:#172538; color:var(--accent); border-color:#1e3a5f; font-weight:600; }
-  .insp-body { overflow-y:auto; flex:1; padding:12px; display:flex; flex-direction:column; gap:10px; -webkit-overflow-scrolling:touch; }
+  .insp-body { overflow-y:auto; flex:1; min-height:0; padding:10px 12px; display:flex; flex-direction:column; gap:8px; -webkit-overflow-scrolling:touch; }
   .audit-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
   .acard { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:7px 8px; }
   .acard .k { font-size:9.5px; color:var(--muted); text-transform:uppercase; }
@@ -140,6 +152,7 @@
     <a href="../fractal_viz/">Fractal Viz</a>
     <a href="../trench_runner/">Trench Runner</a>
     <a href="../horde_survivor/">Horde Survivor</a>
+    <a href="https://github.com/j6c-001/L0" target="_blank" rel="noopener">GitHub &#8599;</a>
     <div class="spacer"></div>
     <span id="wasmStatus" class="badge">Loading WASM...</span>
   </nav>
@@ -147,7 +160,7 @@
   <div class="main">
     <aside class="sidebar">
       <div class="search">
-        <input id="searchBox" type="text" placeholder="Filter 14 benchmarks...">
+        <input id="searchBox" type="text" placeholder="Filter 15 benchmarks...">
       </div>
       <div id="tree" class="tree"></div>
     </aside>
@@ -162,11 +175,11 @@
           <option value="1.0">Batch 1.0x (Full)</option>
         </select>
         <select id="catSel">
-          <option value="all">All Categories (14)</option>
+          <option value="all">All Categories (15)</option>
           <option value="math">Pure Math (7)</option>
           <option value="finance">Finance &amp; Quant (3)</option>
           <option value="simd">SIMD &amp; DSP (2)</option>
-          <option value="systems">Systems (2)</option>
+          <option value="systems">Systems (3)</option>
         </select>
         <div class="spacer"></div>
         <button id="btnCopyMd">Copy Markdown</button>
@@ -204,9 +217,9 @@
             <div id="statNatCpu" class="sub">Loading native_results.json...</div>
           </div>
           <div class="card">
-            <div class="k">Audit Guarantee</div>
-            <div class="v" style="color:var(--green)">0 br / 0 div</div>
-            <div class="sub">consteval static_assert</div>
+            <div class="k">Hardware Roofline</div>
+            <div id="statRoof" class="v" style="color:var(--violet)">&mdash;</div>
+            <div id="statRoofSub" class="sub">STREAM Triad &amp; FMA Peak</div>
           </div>
         </div>
 
@@ -215,9 +228,9 @@
     </section>
 
     <aside class="inspector">
+      <div id="inspTop" class="insp-top"></div>
       <div class="tabs">
-        <div class="tab active" data-tab="l0">L0 &amp; Audit</div>
-        <div class="tab" data-tab="gencpp">Generated C++</div>
+        <div class="tab active" data-tab="gencpp">Generated C++</div>
         <div class="tab" data-tab="ir">IR</div>
         <div class="tab" data-tab="cpp">Baseline C++</div>
         <div class="tab" data-tab="cmp">AVX2 vs WASM</div>
@@ -241,7 +254,7 @@ let nativeRef = null;
 let wasmResults = {};
 let inspectCache = {};
 let selectedId = null;
-let activeTab = 'l0';
+let activeTab = 'gencpp';
 let isRunning = false;
 
 const $ = id => document.getElementById(id);
@@ -270,6 +283,10 @@ function updateStats() {
     const nGeo = geomean(nVals);
     $('statNatGeo').textContent = nGeo ? `${nGeo.toFixed(2)}x` : '—';
     $('statNatCpu').textContent = `${nativeRef.isa || 'AVX2'} · ${nativeRef.compiler || ''}`;
+    if (nativeRef.stream_triad_gbs > 0) {
+      $('statRoof').textContent = `${nativeRef.stream_triad_gbs.toFixed(1)} GB/s`;
+      $('statRoofSub').textContent = `STREAM · ${nativeRef.peak_fma_gflops.toFixed(0)} GFLOP/s FMA`;
+    }
   }
 }
 
@@ -322,8 +339,10 @@ function renderList() {
     const nr = nativeRef?.results?.[m.id];
     const maxMops = Math.max(
       wr?.ran ? wr.baseline_mops : 0,
+      wr?.ran && wr.has_std ? wr.std_mops : 0,
       wr?.ran ? wr.l0_mops : 0,
       nr ? nr.baseline_mops : 0,
+      nr && nr.has_std ? nr.std_mops : 0,
       nr ? nr.l0_mops : 0,
       1e-6
     );
@@ -338,6 +357,9 @@ function renderList() {
     }
     if (nr) {
       badges += `<span class="badge ok">AVX2 ${nr.speedup.toFixed(2)}x</span>`;
+      if (nr.has_std) {
+        badges += `<span class="badge" style="color:#c4b5fd;border-color:#5b21b6;background:#1e1038">${nr.speedup_vs_std.toFixed(2)}x vs ${esc(nr.std_label)}</span>`;
+      }
     }
 
     let barsHtml = '';
@@ -347,7 +369,16 @@ function renderList() {
           <span class="bar-lbl">WASM ${esc(m.baseline_label)}</span>
           <div class="bar-track"><div class="bar-fill base" style="width:${pct(wr.baseline_mops)}"></div></div>
           <span class="bar-val">${fmtNum(wr.baseline_mops)} ${esc(m.unit)}</span>
-        </div>
+        </div>`;
+      if (wr.has_std) {
+        barsHtml += `
+        <div class="bar-row">
+          <span class="bar-lbl">WASM ${esc(wr.std_label)}</span>
+          <div class="bar-track"><div class="bar-fill std" style="width:${pct(wr.std_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(wr.std_mops)} ${esc(m.unit)}</span>
+        </div>`;
+      }
+      barsHtml += `
         <div class="bar-row">
           <span class="bar-lbl">WASM ${esc(m.l0_label)}</span>
           <div class="bar-track"><div class="bar-fill l0" style="width:${pct(wr.l0_mops)}"></div></div>
@@ -360,7 +391,16 @@ function renderList() {
           <span class="bar-lbl">AVX2 ${esc(m.baseline_label)}</span>
           <div class="bar-track"><div class="bar-fill base" style="width:${pct(nr.baseline_mops)}"></div></div>
           <span class="bar-val">${fmtNum(nr.baseline_mops)} ${esc(m.unit)}</span>
-        </div>
+        </div>`;
+      if (nr.has_std) {
+        barsHtml += `
+        <div class="bar-row">
+          <span class="bar-lbl">AVX2 ${esc(nr.std_label)}</span>
+          <div class="bar-track"><div class="bar-fill std" style="width:${pct(nr.std_mops)}"></div></div>
+          <span class="bar-val">${fmtNum(nr.std_mops)} ${esc(m.unit)}</span>
+        </div>`;
+      }
+      barsHtml += `
         <div class="bar-row">
           <span class="bar-lbl">AVX2 ${esc(m.l0_label)}</span>
           <div class="bar-track"><div class="bar-fill nat" style="width:${pct(nr.l0_mops)}"></div></div>
@@ -369,6 +409,7 @@ function renderList() {
     }
 
     const note = wr?.ran ? wr.accuracy_note : (nr ? `Native ref: ${nr.accuracy_note}` : 'Not run in browser yet');
+    const roofTxt = (nr?.roofline_note) ? ` · ${nr.roofline_note}` : ((wr?.roofline_note) ? ` · ${wr.roofline_note}` : '');
     const pmuTxt = (nr?.has_pmu) ? ` · AVX2 IPC ${nr.baseline_ipc.toFixed(2)}→${nr.l0_ipc.toFixed(2)} · bmiss ${nr.baseline_branch_misses}→${nr.l0_branch_misses}` : '';
 
     html += `
@@ -382,7 +423,7 @@ function renderList() {
         <div class="brow-desc">${esc(m.description)}</div>
         <div class="bars">${barsHtml}</div>
         <div class="brow-foot">
-          <span>${esc(note)}${esc(pmuTxt)}</span>
+          <span>${esc(note)}${esc(roofTxt)}${esc(pmuTxt)}</span>
         </div>
       </div>`;
   }
@@ -415,38 +456,80 @@ function getInspect(m) {
   return inspectCache[m.id];
 }
 
+const GH_BASE = 'https://github.com/j6c-001/L0/blob/main/';
+const BENCH_LINKS = {
+  isqrt_u64:        { line: 164, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
+  powmod_const:     { line: 194, hdr: 'include/l0/magic_div.h',  hdrLbl: 'magic_div.h' },
+  mat4_vec4:        { line: 223, hdr: 'include/l0/batch.h',      hdrLbl: 'batch.h' },
+  collatz_sweep:    { line: 253, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
+  binary_gcd:       { line: 291, hdr: 'include/l0/branchless.h', hdrLbl: 'branchless.h' },
+  sieve_3tier:      { line: 337, hdr: 'include/l0/compiler.h',   hdrLbl: 'compiler.h' },
+  pascal_rodata:    { line: 470, hdr: 'include/l0/compiler.h',   hdrLbl: 'compiler.h' },
+  fee_risk_u64:     { line: 509, hdr: 'include/l0/magic_div.h',  hdrLbl: 'magic_div.h' },
+  black_scholes:    { line: 538, hdr: 'include/l0/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../itch_pipeline/', demoLbl: 'ITCH + Options Demo' },
+  lut2d_bicubic:    { line: 580, hdr: 'include/l0/lut2d.h',      hdrLbl: 'lut2d.h' },
+  sdf_raymarch:     { line: 612, hdr: 'include/l0/exec_simd_f32.h', hdrLbl: 'exec_simd_f32.h', demo: '../trench_runner/', demoLbl: 'Trench Runner Demo' },
+  audio_waveshaper: { line: 653, hdr: 'include/l0/quant_f32.h',  hdrLbl: 'quant_f32.h', demo: '../audio_viz/', demoLbl: 'Audio Viz Demo' },
+  wire_risk_map:    { line: 682, hdr: 'include/l0/map.h',        hdrLbl: 'map.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
+  spsc_ring_burst:  { line: 708, hdr: 'include/l0/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' },
+  spsc_ping_pong:   { line: 708, hdr: 'include/l0/ring.h',       hdrLbl: 'ring.h', demo: '../itch_pipeline/', demoLbl: 'ITCH Pipeline Demo' }
+};
+
+function studioUrlFor(src) {
+  return '../#code=' + btoa(unescape(encodeURIComponent(src)));
+}
+
 function renderInspector() {
   const m = registry.find(x => x.id === selectedId) || registry[0];
   if (!m) return;
   const wr = wasmResults[m.id];
   const nr = nativeRef?.results?.[m.id];
 
-  if (activeTab === 'l0') {
-    const a = m.audit;
-    const hasAudit = a && a.instrs > 0;
-    const auditHtml = hasAudit ? `
-      <div class="audit-grid">
-        <div class="acard"><div class="k">Branches</div><div class="v ok">${a.branches}</div></div>
-        <div class="acard"><div class="k">Int Divs</div><div class="v ok">${a.idivs}</div></div>
-        <div class="acard"><div class="k">IR Instrs</div><div class="v">${a.instrs}</div></div>
-        <div class="acard"><div class="k">Magic Divs</div><div class="v">${a.magic_divs}</div></div>
-        <div class="acard"><div class="k">Selects</div><div class="v">${a.selects}</div></div>
-        <div class="acard"><div class="k">Unrolled</div><div class="v">${a.unrolled_iters}</div></div>
-      </div>` : `<div class="badge accent">Header-only C++23 Lock-Free Primitive (include/l0/ring.h)</div>`;
-    $('inspBody').innerHTML = `
-      <div style="font-weight:700;font-size:13.5px">${esc(m.name)}</div>
-      <div style="font-size:11.5px;color:var(--muted)">${esc(m.description)}</div>
-      ${auditHtml}
-      <pre class="code">${esc(m.l0_source)}</pre>`;
-  } else if (activeTab === 'gencpp') {
+  // Top pane: always show L0 Kernel source + compile-time audit strip + direct links
+  const a = m.audit;
+  const hasAudit = a && a.instrs > 0;
+  const lnk = BENCH_LINKS[m.id] || {};
+  let linksHtml = '';
+  if (lnk.line) {
+    linksHtml += `<a href="${GH_BASE}examples/benchmarks/bench_suite.h#L${lnk.line}" target="_blank" rel="noopener">bench_suite.h:L${lnk.line} &#8599;</a>`;
+  }
+  if (lnk.hdr) {
+    linksHtml += `<a href="${GH_BASE}${lnk.hdr}" target="_blank" rel="noopener">${esc(lnk.hdrLbl)} &#8599;</a>`;
+  }
+  if (hasAudit) {
+    linksHtml += `<a href="${studioUrlFor(m.l0_source)}" target="_blank" rel="noopener">Open in L0 Studio &#8599;</a>`;
+  }
+  if (lnk.demo) {
+    linksHtml += `<a class="demo-lnk" href="${lnk.demo}">${esc(lnk.demoLbl)} &rarr;</a>`;
+  }
+  const auditHtml = hasAudit ? `
+    <div class="audit-strip">
+      <span class="apill ok">branches<strong>${a.branches}</strong></span>
+      <span class="apill ok">idivs<strong>${a.idivs}</strong></span>
+      <span class="apill">instrs<strong>${a.instrs}</strong></span>
+      <span class="apill">magic_divs<strong>${a.magic_divs}</strong></span>
+      <span class="apill">selects<strong>${a.selects}</strong></span>
+      <span class="apill">unrolled<strong>${a.unrolled_iters}</strong></span>
+    </div>` : `<span class="badge accent">Header-only C++23 Primitive (include/l0/ring.h)</span>`;
+  $('inspTop').innerHTML = `
+    <div class="insp-top-hdr">
+      <span style="font-weight:700;font-size:13px;color:#f8fafc">${esc(m.name)}</span>
+      <span class="badge accent">L0 Source</span>
+    </div>
+    <div class="insp-links">${linksHtml}</div>
+    ${auditHtml}
+    <pre class="code">${esc(m.l0_source)}</pre>`;
+
+  // Bottom pane: tabbed Generated C++ / IR / Baseline C++ / AVX2 vs WASM
+  if (activeTab === 'gencpp') {
     const insp = getInspect(m);
     $('inspBody').innerHTML = `
       <div style="display:flex;align-items:center;gap:8px">
-        <span style="font-weight:700;font-size:13.5px">Generated C++23 (l0::emit_cpp)</span>
+        <span style="font-weight:700;font-size:12.5px">Generated C++23 (l0::emit_cpp)</span>
         <div class="spacer"></div>
         <button id="btnCopyInsp">Copy C++</button>
       </div>
-      <div style="font-size:11.5px;color:var(--muted)">Standalone straight-line C++23 emitted directly from the compiled L0 IR (same eject button as L0 Studio).</div>
+      <div style="font-size:11px;color:var(--muted)">Standalone straight-line C++23 emitted from the compiled L0 IR above.</div>
       <pre class="code">${esc(insp.cpp)}</pre>`;
     $('btnCopyInsp').onclick = async () => {
       await navigator.clipboard.writeText(insp.cpp);
@@ -457,11 +540,11 @@ function renderInspector() {
     const insp = getInspect(m);
     $('inspBody').innerHTML = `
       <div style="display:flex;align-items:center;gap:8px">
-        <span style="font-weight:700;font-size:13.5px">Disassembled L0 IR (l0::dump_ir)</span>
+        <span style="font-weight:700;font-size:12.5px">Disassembled L0 IR (l0::dump_ir)</span>
         <div class="spacer"></div>
         <button id="btnCopyInsp">Copy IR</button>
       </div>
-      <div style="font-size:11.5px;color:var(--muted)">Exact straight-line lowered IR with source coordinates, unrolled iterations, and magic-division constants.</div>
+      <div style="font-size:11px;color:var(--muted)">Exact straight-line lowered IR with source coordinates, unrolled iterations, and magic-div constants.</div>
       <pre class="code">${esc(insp.ir)}</pre>`;
     $('btnCopyInsp').onclick = async () => {
       await navigator.clipboard.writeText(insp.ir);

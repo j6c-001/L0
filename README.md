@@ -5,7 +5,7 @@ Header-only C++23 compiler and low-latency toolkit. You write small kernels in a
 If you just want to poke at it in a browser first, the WebAssembly builds are live here:
 https://j6c-001.github.io/L0/
 
-That page has the interactive L0 Studio plus four real-time demos compiled with Emscripten + WASM SIMD128 (Audio Viz, Fractal Viz, Trench Runner 3D SDF raymarcher, and Horde Survivor).
+That page has the interactive L0 Studio, the live [Formal Throughput Benchmarks](https://j6c-001.github.io/L0/benchmarks/) suite (WASM SIMD128 + Native AVX2 PMU reference), plus real-time demos compiled with Emscripten + WASM SIMD128 (ITCH Pipeline, Game of Life, Audio Viz, Fractal Viz, Trench Runner 3D SDF raymarcher, and Horde Survivor).
 
 ## Why I built it
 
@@ -47,6 +47,8 @@ Most embedded DSLs are black boxes once they get fast. L0 keeps the whole pipeli
 L0 picks SIMD width, FMA, BMI, and backend (`AVX2`, `WASM SIMD128`, or scalar) from compiler target flags (`-march=native`, `-march=sapphirerapids`, `-mavx2 -mfma`, `-msimd128`), so user kernels stay free of `#ifdef`s and there is no runtime CPUID dispatch on the hot path. You do not have to build on the target machine — passing the right `-march=` flag on a CI box produces the exact binary for that fleet. The honest trade-off: if you need one generic prebuilt binary for unknown consumer CPUs, you either target a baseline ISA or add a thin runtime dispatch layer outside L0.
 
 ## Numbers
+
+For the full 14-benchmark comparison suite (Pure Math, Finance & Quant, SIMD & DSP, and Systems) with live hardware PMU (`IPC` / `branch_misses`) and interactive browser runner, see [`examples/benchmarks/`](examples/benchmarks/) or run it live at https://j6c-001.github.io/L0/benchmarks/.
 
 Measured on an Intel Core i7-8809G @ 3.10 GHz, Ubuntu, `g++ 15.2.0` (`-O3 -march=native -std=c++23`):
 

@@ -80,8 +80,9 @@ echo "=== [8/8] Formal Throughput Benchmarks ==="
 mkdir -p "${DOCS}/benchmarks"
 em++ "${COMMON_FLAGS[@]}" \
     "${REPO_ROOT}/examples/benchmarks/wasm/wasm_bridge.cpp" \
+    "${REPO_ROOT}/examples/benchmarks/baseline_fastmath.cpp" \
     -s EXPORT_NAME="createL0Benchmarks" \
-    -s EXPORTED_FUNCTIONS='["_bench_count","_bench_registry_json","_bench_run_json","_bench_inspect_json"]' \
+    -s EXPORTED_FUNCTIONS='["_bench_count","_bench_registry_json","_bench_run_json","_bench_inspect_json","_bench_roofline_json"]' \
     -s EXPORTED_RUNTIME_METHODS='["ccall"]' \
     -o "${DOCS}/benchmarks/l0_benchmarks.js"
 cp "${REPO_ROOT}/examples/benchmarks/wasm/index.html" "${DOCS}/benchmarks/index.html"
