@@ -47,7 +47,7 @@ void inspect_kernel(std::string_view id, std::string& ir_out, std::string& cpp_o
     else if (id == "mat4_vec4")        fill_ir_cpp(l0bench::kMat4Vec4, ir_out, cpp_out);
     else if (id == "collatz_sweep")    fill_ir_cpp(l0bench::kCollatz16, ir_out, cpp_out);
     else if (id == "binary_gcd")       fill_ir_cpp(l0bench::kBinaryGcd16, ir_out, cpp_out);
-    else if (id == "sieve_3tier")      fill_ir_cpp(l0bench::kSieveOddBit, ir_out, cpp_out);
+    else if (id == "sieve_3tier")      fill_ir_cpp(l0bench::kSieveMod30Pos, ir_out, cpp_out);
     else if (id == "pascal_rodata")    fill_ir_cpp(l0bench::kPascalAdd, ir_out, cpp_out);
     else if (id == "fee_risk_u64")     fill_ir_cpp(l0bench::kFeeRisk, ir_out, cpp_out);
     else if (id == "black_scholes")    fill_ir_cpp(l0bench::kBlackScholes, ir_out, cpp_out);

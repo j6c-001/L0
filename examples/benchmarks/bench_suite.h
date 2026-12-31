@@ -352,17 +352,68 @@ inline uint64_t l0_binary_gcd(uint64_t a, uint64_t b) noexcept {
 }
 
 // =============================================================================
-// 6. PURE MATH: 3-Tier Sieve of Eratosthenes (L0 Bit-Pack & 2-3-5 Wheel Kernels)
+// 6. PURE MATH: 3-Tier Sieve of Eratosthenes (L0 Mod-30 8-Spoke Wheel, 33.3 KB L1d)
 // =============================================================================
-inline constexpr l0::FixedString kSrcSieveBit = R"(fn sieve_odd_bit(odd_val: u64) -> (u64, u64) {
-    // Maps odd integer (2k+1) -> (word_index, bit_mask) with pure shifts & masks
+inline constexpr l0::FixedString kSrcSieveBit = R"(fn mod30_pos(n: u64) -> (u64, u64) {
+    // 128-bit Granlund-Montgomery magic div/mod 30 (0 branches, 0 idivs)
+    // Evaluated at consteval time to emit 8x8 .rodata mod-30 wheel tables!
+    let q = n / 30;
+    let r = n % 30;
+    let b = if r == 1  { 0 }
+       else { if r == 7  { 1 }
+       else { if r == 11 { 2 }
+       else { if r == 13 { 3 }
+       else { if r == 17 { 4 }
+       else { if r == 19 { 5 }
+       else { if r == 23 { 6 }
+       else { 7 } } } } } } };
+    return (q, 1 << b);
+})";
+inline constexpr auto kSieveMod30Pos = l0::compile<kSrcSieveBit>();
+static_assert(l0::audit(kSieveMod30Pos).branches == 0 && l0::audit(kSieveMod30Pos).idivs == 0);
+
+inline constexpr auto kSieveOddBit = l0::compile<R"(fn sieve_odd_bit(odd_val: u64) -> (u64, u64) {
     let idx = odd_val >> 1;
     let word = idx >> 6;
     let mask = 1 << (idx & 63);
     return (word, mask);
-})";
-inline constexpr auto kSieveOddBit = l0::compile<kSrcSieveBit>();
+})">();
 static_assert(l0::audit(kSieveOddBit).branches == 0 && l0::audit(kSieveOddBit).idivs == 0);
+
+inline constexpr auto kSieveTailMask = l0::compile<R"(fn wheel_tail_mask(limit: u64) -> (u64, u64) {
+    let full = limit / 30;
+    let rem  = limit % 30;
+    let m0 = if 1  <= rem { 1   } else { 0 };
+    let m1 = if 7  <= rem { 2   } else { 0 };
+    let m2 = if 11 <= rem { 4   } else { 0 };
+    let m3 = if 13 <= rem { 8   } else { 0 };
+    let m4 = if 17 <= rem { 16  } else { 0 };
+    let m5 = if 19 <= rem { 32  } else { 0 };
+    let m6 = if 23 <= rem { 64  } else { 0 };
+    let m7 = if 29 <= rem { 128 } else { 0 };
+    return (full, m0 | m1 | m2 | m3 | m4 | m5 | m6 | m7);
+})">();
+static_assert(l0::audit(kSieveTailMask).branches == 0 && l0::audit(kSieveTailMask).idivs == 0);
+
+struct SieveWheelTables {
+    std::array<uint32_t, 8> res{1, 7, 11, 13, 17, 19, 23, 29};
+    std::array<std::array<uint8_t, 8>, 8> carry{};
+    std::array<std::array<uint8_t, 8>, 8> mask{};
+};
+
+consteval SieveWheelTables build_sieve_wheel_tables() noexcept {
+    SieveWheelTables t{};
+    for (unsigned a = 0; a < 8; ++a) {
+        for (unsigned b = 0; b < 8; ++b) {
+            auto [rq, rm] = kSieveMod30Pos(static_cast<uint64_t>(t.res[a]) * t.res[b]);
+            t.carry[a][b] = static_cast<uint8_t>(std::bit_cast<uint64_t>(rq));
+            t.mask[a][b]  = static_cast<uint8_t>(std::bit_cast<uint64_t>(rm));
+        }
+    }
+    return t;
+}
+
+inline constexpr SieveWheelTables kSieveWheel = build_sieve_wheel_tables();
 
 // Tier 1: Naive byte array
 [[gnu::noinline]] inline uint64_t sieve_tier1_naive(uint32_t limit) {
@@ -404,84 +455,84 @@ static_assert(l0::audit(kSieveOddBit).branches == 0 && l0::audit(kSieveOddBit).i
     return cnt;
 }
 
-// Tier 3: L1d-segmented (32 KB) 2-3-5 wheel-factorized bit-packed sieve
+// Tier 3: L1d-resident (33.3 KB) Mod-30 8-spoke wheel using L0 consteval-generated tables
 [[gnu::noinline]] inline uint64_t sieve_tier3_segmented_wheel(uint32_t limit) {
     if (limit < 2) return 0;
     if (limit < 3) return 1;
     if (limit < 5) return 2;
     if (limit < 7) return 3;
 
-    // Small base primes up to sqrt(limit)
-    const uint32_t sq = static_cast<uint32_t>(kIsqrt(limit));
-    std::vector<uint8_t> small_comp(sq + 1, 0);
-    std::vector<uint32_t> primes;
-    std::vector<uint32_t> next_odd_idx; // odd index (m >> 1) of next multiple
-    for (uint32_t p = 3; p <= sq; p += 2) {
-        if (!small_comp[p]) {
-            if (p >= 7) {
-                primes.push_back(p);
-                next_odd_idx.push_back((p * p) >> 1);
+    const uint64_t nbytes = static_cast<uint64_t>(limit) / 30ULL + 1ULL;
+    std::vector<uint8_t> bits(nbytes + 8ULL, 0);
+    uint8_t* __restrict b = bits.data();
+    b[0] |= 1U; // 30*0 + 1 = 1 is not prime
+
+    const uint64_t q_lim = kIsqrt(limit);
+    const uint64_t max_blk = q_lim / 30ULL;
+
+    for (uint64_t blk = 0; blk <= max_blk; ++blk) {
+        const uint8_t byte = b[blk];
+        if (byte == 0xFFU) continue;
+
+        for (unsigned spoke = 0; spoke < 8; ++spoke) {
+            if ((byte & (1U << spoke)) != 0) continue;
+            const uint64_t p = blk * 30ULL + kSieveWheel.res[spoke];
+            if (p > q_lim) break;
+
+            const uint64_t p_blk  = p * blk;
+            const uint64_t p_blk1 = p_blk + p;
+            const auto& carry = kSieveWheel.carry[spoke];
+            const auto& masks = kSieveWheel.mask[spoke];
+
+            uint64_t j0 = (0 < spoke ? p_blk1 : p_blk) + blk * 1ULL  + carry[0];
+            uint64_t j1 = (1 < spoke ? p_blk1 : p_blk) + blk * 7ULL  + carry[1];
+            uint64_t j2 = (2 < spoke ? p_blk1 : p_blk) + blk * 11ULL + carry[2];
+            uint64_t j3 = (3 < spoke ? p_blk1 : p_blk) + blk * 13ULL + carry[3];
+            uint64_t j4 = (4 < spoke ? p_blk1 : p_blk) + blk * 17ULL + carry[4];
+            uint64_t j5 = (5 < spoke ? p_blk1 : p_blk) + blk * 19ULL + carry[5];
+            uint64_t j6 = (6 < spoke ? p_blk1 : p_blk) + blk * 23ULL + carry[6];
+            uint64_t j7 = (7 < spoke ? p_blk1 : p_blk) + blk * 29ULL + carry[7];
+            const uint8_t m0 = masks[0], m1 = masks[1], m2 = masks[2], m3 = masks[3];
+            const uint8_t m4 = masks[4], m5 = masks[5], m6 = masks[6], m7 = masks[7];
+
+            uint64_t j_max = std::max({j0, j1, j2, j3, j4, j5, j6, j7});
+            while (j_max < nbytes) {
+                b[j0] |= m0; j0 += p;
+                b[j1] |= m1; j1 += p;
+                b[j2] |= m2; j2 += p;
+                b[j3] |= m3; j3 += p;
+                b[j4] |= m4; j4 += p;
+                b[j5] |= m5; j5 += p;
+                b[j6] |= m6; j6 += p;
+                b[j7] |= m7; j7 += p;
+                j_max += p;
             }
-            for (uint32_t m = p * p; m <= sq; m += (p << 1)) small_comp[m] = 1;
+            if (j0 < nbytes) b[j0] |= m0;
+            if (j1 < nbytes) b[j1] |= m1;
+            if (j2 < nbytes) b[j2] |= m2;
+            if (j3 < nbytes) b[j3] |= m3;
+            if (j4 < nbytes) b[j4] |= m4;
+            if (j5 < nbytes) b[j5] |= m5;
+            if (j6 < nbytes) b[j6] |= m6;
+            if (j7 < nbytes) b[j7] |= m7;
         }
     }
 
-    // Precompute 15-odd-bit (mod 30 -> 3*5) pattern for multiples of 3 and 5
-    // Bit k represents odd number (2*k + 1). Mark multiples of 3 and 5.
-    constexpr uint32_t kSegBytes = 32768; // 32 KB fits inside L1d cache
-    constexpr uint32_t kSegWords = kSegBytes / 8;
-    constexpr uint32_t kSegBits  = kSegWords * 64; // 262,144 odd numbers = span of 524,288 integers
-    std::array<uint64_t, 15> wheel35{};
-    for (uint32_t w = 0; w < 15; ++w) {
-        uint64_t mask = 0;
-        for (uint32_t b = 0; b < 64; ++b) {
-            uint64_t odd_val = 2ULL * (w * 64ULL + b) + 1ULL;
-            if ((odd_val % 3ULL) == 0 || (odd_val % 5ULL) == 0) mask |= (1ULL << b);
-        }
-        wheel35[w] = mask;
+    uint64_t cnt = 3; // primes 2, 3, 5
+    auto [rfull, rmask] = kSieveTailMask(limit);
+    const uint64_t full_bytes = std::bit_cast<uint64_t>(rfull);
+    const uint8_t tail_mask = static_cast<uint8_t>(std::bit_cast<uint64_t>(rmask));
+    const uint64_t full_words = full_bytes >> 3;
+    for (uint64_t w = 0; w < full_words; ++w) {
+        uint64_t v = 0;
+        std::memcpy(&v, b + (w << 3), 8);
+        cnt += static_cast<uint64_t>(std::popcount(~v));
     }
-
-    std::vector<uint64_t> seg(kSegWords);
-    const uint32_t max_odd_idx = (limit - 1) >> 1; // odd_val = 2*idx + 1 <= limit
-    uint64_t total_primes = 3; // 2, 3, 5
-
-    for (uint32_t low = 0; low <= max_odd_idx; low += kSegBits) {
-        const uint32_t high = std::min(low + kSegBits - 1, max_odd_idx);
-        const uint32_t seg_odd_cnt = high - low + 1;
-        const uint32_t seg_words = (seg_odd_cnt + 63) >> 6;
-
-        // Pre-fill segment with 3-5 wheel pattern (eliminates all marking of p=3 and p=5!)
-        uint32_t wphase = (low >> 6) % 15;
-        for (uint32_t w = 0; w < seg_words; ++w) {
-            seg[w] = wheel35[wphase];
-            if (++wphase == 15) wphase = 0;
-        }
-        if (low == 0) seg[0] |= 1ULL; // 1 is not prime
-
-        // Mark multiples of primes >= 7 inside this L1d segment
-        for (std::size_t pi = 0; pi < primes.size(); ++pi) {
-            const uint32_t p = primes[pi];
-            uint32_t idx = next_odd_idx[pi];
-            while (idx <= high) {
-                const uint32_t rel = idx - low;
-                seg[rel >> 6] |= (1ULL << (rel & 63));
-                idx += p;
-            }
-            next_odd_idx[pi] = idx;
-        }
-
-        // Count zero bits via hardware popcnt
-        const uint32_t full_words = seg_odd_cnt >> 6;
-        for (uint32_t w = 0; w < full_words; ++w) {
-            total_primes += static_cast<uint64_t>(std::popcount(~seg[w]));
-        }
-        const uint32_t rem_bits = seg_odd_cnt & 63;
-        if (rem_bits > 0) {
-            const uint64_t tail_mask = (1ULL << rem_bits) - 1ULL;
-            total_primes += static_cast<uint64_t>(std::popcount((~seg[full_words]) & tail_mask));
-        }
+    for (uint64_t i = full_words << 3; i < full_bytes; ++i) {
+        cnt += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>(~b[i])));
     }
-    return total_primes;
+    cnt += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>((~b[full_bytes]) & tail_mask)));
+    return cnt;
 }
 
 // =============================================================================
@@ -816,15 +867,15 @@ inline const std::vector<BenchMeta>& registry() {
         },
         {
             "sieve_3tier", "Sieve of Eratosthenes (3-Tier, N=1M)", "math", "Pure Math",
-            "M ints/s", "Tier 1: Naive Byte Array", "Tier 3: L1d 2-3-5 Wheel + L0",
-            "3-tier progression: Naive byte array -> Odds-only bit-packed (L0 shift/mask) -> L1d 32KB segmented 2-3-5 wheel.",
+            "M ints/s", "Tier 1: Naive Byte Array", "Tier 3: L1d Mod-30 Wheel + L0",
+            "3-tier progression: Naive byte array -> Odds-only bit-packed -> 33.3 KB L1d-resident mod-30 8-spoke wheel with L0 consteval .rodata tables (same algorithm as Dave's Garage PrimeCPP/solution_6).",
             kSrcSieveBit.view(),
             "// Tier 1: Naive uint8_t byte array\n"
             "for (uint32_t p = 2; (uint64_t)p * p <= limit; ++p)\n"
             "    if (!is_comp[p])\n"
             "        for (uint32_t m = p * p; m <= limit; m += p)\n"
             "            is_comp[m] = 1;",
-            l0::audit(kSieveOddBit), true
+            l0::audit(kSieveMod30Pos), true
         },
         {
             "pascal_rodata", "Pascal's Triangle / Binomial (.rodata)", "math", "Pure Math",
