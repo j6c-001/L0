@@ -94,10 +94,18 @@ struct CrowdState {
     std::vector<uint8_t> char_lod;
     std::vector<int> slot_to_char;
     std::vector<float> char_radius, char_angle0, char_speed, char_phase;
-    // PBD / Verlet Ragdoll SoA buffers [particle * kStride + char]
+    // PBD / Verlet Ragdoll SoA buffers [particle * kStride + char_id] (indexed directly by char_id for O(1) mixed FK + Ragdoll!)
     std::vector<float> rag_x, rag_y, rag_z, rag_px, rag_py, rag_pz, rag_gy;
-    bool ragdoll_active = false;
-    int ragdoll_chars = 0;
+    std::vector<uint8_t> char_ragdoll; // per-character flag: 0 = animated FK+IK, 1 = PBD ragdoll
+    // Compact contiguous ragdoll SoA scratch for SIMD step_ragdoll_crowd
+    std::vector<float> rsim_x, rsim_y, rsim_z, rsim_px, rsim_py, rsim_pz, rsim_gy;
+    std::vector<int> rag_ids;
+    int ragdoll_count = 0;
+
+    // Active grenade & shockwave visual state [9]:
+    // [0]=gren_active, [1..3]=gren_xyz, [4]=blast_timer (0..1), [5..7]=blast_xyz, [8]=blast_radius
+    float gren_vis[9]{};
+    float gren_vx = 0.0f, gren_vy = 0.0f, gren_vz = 0.0f, gren_fuse = 0.0f;
 
     // Accumulated locomotion time (freezes cleanly when switched to Idle!)
     float walk_time = 0.0f;
@@ -144,9 +152,14 @@ void ensure_init() {
     g_state.ra_tx.assign(kStride, 0.0f); g_state.ra_ty.assign(kStride, 0.0f); g_state.ra_tz.assign(kStride, 0.0f);
 
     const std::size_t n_rag = kRagParticles * kStride;
-    g_state.rag_x.assign(n_rag, 0.0f);  g_state.rag_y.assign(n_rag, 0.0f);  g_state.rag_z.assign(n_rag, 0.0f);
-    g_state.rag_px.assign(n_rag, 0.0f); g_state.rag_py.assign(n_rag, 0.0f); g_state.rag_pz.assign(n_rag, 0.0f);
+    g_state.rag_x.assign(n_rag, 0.0f);   g_state.rag_y.assign(n_rag, 0.0f);   g_state.rag_z.assign(n_rag, 0.0f);
+    g_state.rag_px.assign(n_rag, 0.0f);  g_state.rag_py.assign(n_rag, 0.0f);  g_state.rag_pz.assign(n_rag, 0.0f);
     g_state.rag_gy.assign(n_rag, 0.0f);
+    g_state.rsim_x.assign(n_rag, 0.0f);  g_state.rsim_y.assign(n_rag, 0.0f);  g_state.rsim_z.assign(n_rag, 0.0f);
+    g_state.rsim_px.assign(n_rag, 0.0f); g_state.rsim_py.assign(n_rag, 0.0f); g_state.rsim_pz.assign(n_rag, 0.0f);
+    g_state.rsim_gy.assign(n_rag, 0.0f);
+    g_state.char_ragdoll.assign(kMaxChars, 0);
+    g_state.rag_ids.assign(kMaxChars, 0);
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
@@ -189,6 +202,55 @@ inline void write_local_bone(int c, std::size_t b, float rx, float ry, float rz,
     g_state.ldx[i] = dq.d[0]; g_state.ldy[i] = dq.d[1]; g_state.ldz[i] = dq.d[2]; g_state.ldw[i] = dq.d[3];
 }
 
+void detonate_at(float bx, float by, float bz, float radius, float blast_strength, int num_chars) {
+    num_chars = std::clamp(num_chars, 1, kMaxChars);
+    g_state.gren_vis[4] = 1.0f; // start shockwave visual
+    g_state.gren_vis[5] = bx; g_state.gren_vis[6] = by; g_state.gren_vis[7] = bz;
+    g_state.gren_vis[8] = radius;
+
+    const float dt_imp = 1.0f / 60.0f;
+    // Scan current render slots to find every character inside `radius`
+    for (int slot = 0; slot < num_chars; ++slot) {
+        const int id = g_state.slot_to_char[slot];
+        if (id < 0 || id >= num_chars) continue;
+        const bool already_rag = (g_state.char_ragdoll[id] != 0);
+        const float* rp = g_state.render_pos.data() + static_cast<std::size_t>(slot) * kBones * 3;
+        const float hx = already_rag ? g_state.rag_x[static_cast<std::size_t>(id)] : rp[0];
+        const float hy = already_rag ? g_state.rag_y[static_cast<std::size_t>(id)] : rp[1];
+        const float hz = already_rag ? g_state.rag_z[static_cast<std::size_t>(id)] : rp[2];
+
+        const float dx = hx - bx, dy = hy - by, dz = hz - bz;
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (radius > 0.0f && dist > radius) continue;
+
+        const float invd = (dist > 0.1f) ? (1.0f / dist) : 1.0f;
+        const float falloff = (radius > 0.0f)
+            ? blast_strength * (0.35f + 0.65f * (1.0f - dist / radius))
+            : (blast_strength / (1.0f + 0.18f * dist));
+        const float vx_base = dx * invd * falloff;
+        const float vy_base = (0.72f + 0.28f * std::max(0.0f, dy * invd)) * falloff;
+        const float vz_base = dz * invd * falloff;
+
+        g_state.char_ragdoll[id] = 1;
+        for (std::size_t p = 0; p < kRagParticles; ++p) {
+            const std::size_t idx = p * kStride + static_cast<std::size_t>(id);
+            if (!already_rag) {
+                const std::size_t b = kRagBones[p];
+                g_state.rag_x[idx]  = rp[b * 3 + 0];
+                g_state.rag_y[idx]  = rp[b * 3 + 1];
+                g_state.rag_z[idx]  = rp[b * 3 + 2];
+                g_state.rag_px[idx] = g_state.rag_x[idx];
+                g_state.rag_py[idx] = g_state.rag_y[idx];
+                g_state.rag_pz[idx] = g_state.rag_z[idx];
+            }
+            const float spin = (p == 2 ? 1.35f : (p == 5 || p == 8 ? 0.65f : 1.0f));
+            g_state.rag_px[idx] -= vx_base * spin * dt_imp;
+            g_state.rag_py[idx] -= vy_base * spin * dt_imp;
+            g_state.rag_pz[idx] -= vz_base * spin * dt_imp;
+        }
+    }
+}
+
 } // namespace
 
 EXPORT_FN void crowd_init() {
@@ -197,54 +259,32 @@ EXPORT_FN void crowd_init() {
 
 EXPORT_FN void crowd_trigger_ragdoll(int enable, int num_chars, float blast_strength) {
     ensure_init();
-    num_chars = std::clamp(num_chars, 1, kMaxChars);
     if (!enable) {
-        g_state.ragdoll_active = false;
+        std::fill(g_state.char_ragdoll.begin(), g_state.char_ragdoll.end(), 0);
+        g_state.ragdoll_count = 0;
         g_state.last_rag_us = 0.0;
+        g_state.gren_vis[0] = 0.0f;
+        g_state.gren_vis[4] = 0.0f;
         return;
     }
+    // radius <= 0 means global blast affecting all characters
+    detonate_at(g_state.aim_target[0], g_state.aim_target[1] - 0.9f, g_state.aim_target[2],
+                -1.0f, blast_strength, num_chars);
+}
 
-    const bool fresh = !g_state.ragdoll_active || g_state.ragdoll_chars != num_chars;
-    g_state.ragdoll_active = true;
-    g_state.ragdoll_chars = num_chars;
-
-    const float bx = g_state.aim_target[0];
-    const float by = g_state.aim_target[1] - 0.9f;
-    const float bz = g_state.aim_target[2];
-    const float dt_imp = 1.0f / 60.0f;
-
-    for (int c = 0; c < num_chars; ++c) {
-        const float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
-        const float hx = fresh ? rp[0] : g_state.rag_x[static_cast<std::size_t>(c)];
-        const float hy = fresh ? rp[1] : g_state.rag_y[static_cast<std::size_t>(c)];
-        const float hz = fresh ? rp[2] : g_state.rag_z[static_cast<std::size_t>(c)];
-
-        float dx = hx - bx, dy = hy - by, dz = hz - bz;
-        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        const float invd = (dist > 0.1f) ? (1.0f / dist) : 1.0f;
-        const float falloff = blast_strength / (1.0f + 0.18f * dist);
-        const float vx_base = dx * invd * falloff;
-        const float vy_base = (0.65f + 0.35f * std::max(0.0f, dy * invd)) * falloff;
-        const float vz_base = dz * invd * falloff;
-
-        for (std::size_t p = 0; p < kRagParticles; ++p) {
-            const std::size_t idx = p * kStride + static_cast<std::size_t>(c);
-            if (fresh) {
-                const std::size_t b = kRagBones[p];
-                g_state.rag_x[idx] = rp[b * 3 + 0];
-                g_state.rag_y[idx] = rp[b * 3 + 1];
-                g_state.rag_z[idx] = rp[b * 3 + 2];
-                g_state.rag_px[idx] = g_state.rag_x[idx];
-                g_state.rag_py[idx] = g_state.rag_y[idx];
-                g_state.rag_pz[idx] = g_state.rag_z[idx];
-            }
-            // Add slight per-particle spin/tumble variation so bodies flip realistically
-            const float spin = (p == 2 ? 1.35f : (p == 5 || p == 8 ? 0.65f : 1.0f));
-            g_state.rag_px[idx] -= vx_base * spin * dt_imp;
-            g_state.rag_py[idx] -= vy_base * spin * dt_imp;
-            g_state.rag_pz[idx] -= vz_base * spin * dt_imp;
-        }
-    }
+EXPORT_FN void crowd_throw_grenade(float sx, float sy, float sz, float tx, float ty, float tz, float blast_radius) {
+    ensure_init();
+    const float flight = 0.72f;
+    g_state.gren_vis[0] = 1.0f;
+    g_state.gren_vis[1] = sx;
+    g_state.gren_vis[2] = sy;
+    g_state.gren_vis[3] = sz;
+    g_state.gren_vis[8] = std::max(1.5f, blast_radius);
+    g_state.gren_vx = (tx - sx) / flight;
+    g_state.gren_vz = (tz - sz) / flight;
+    // Parabolic arc: y(T) = sy + vy*T - 0.5*9.81*T^2 = ty
+    g_state.gren_vy = (ty - sy + 0.5f * 9.81f * flight * flight) / flight;
+    g_state.gren_fuse = flight;
 }
 
 EXPORT_FN void crowd_step(
@@ -254,9 +294,10 @@ EXPORT_FN void crowd_step(
     ensure_init();
     num_chars = std::clamp(num_chars, 1, kMaxChars);
 
-    // Advance locomotion clock only when walking (switching to Idle freezes position cleanly!)
     const float dt_t = std::clamp(t - g_state.last_t, 0.001f, 0.033f);
     g_state.last_t = t;
+    if (is_walking) g_state.walk_time += dt_t;
+    const float wt = g_state.walk_time;
 
     // Update 3D aim target orb (manual user-placed or auto-orbiting)
     if (manual_aim) {
@@ -269,69 +310,41 @@ EXPORT_FN void crowd_step(
         g_state.aim_target[2] = 2.8f * std::cos(t * 0.45f);
     }
 
-    // ── Active PBD / Verlet Ragdoll Path ──────────────────────────────────────
-    if (g_state.ragdoll_active) {
-        const int rc = std::min(num_chars, g_state.ragdoll_chars);
-        for (std::size_t p = 0; p < kRagParticles; ++p) {
-            const std::size_t off = p * kStride;
-            for (int c = 0; c < rc; ++c) {
-                g_state.rag_gy[off + static_cast<std::size_t>(c)] =
-                    terrain_height(g_state.rag_x[off + static_cast<std::size_t>(c)],
-                                   g_state.rag_z[off + static_cast<std::size_t>(c)], terrain_amp) + 0.04f;
-            }
+    // Step in-flight grenade parabola & shockwave decay
+    if (g_state.gren_vis[4] > 0.0f) {
+        g_state.gren_vis[4] = std::max(0.0f, g_state.gren_vis[4] - dt_t * 2.0f);
+    }
+    if (g_state.gren_vis[0] > 0.5f) {
+        g_state.gren_vy -= 9.81f * dt_t;
+        g_state.gren_vis[1] += g_state.gren_vx * dt_t;
+        g_state.gren_vis[2] += g_state.gren_vy * dt_t;
+        g_state.gren_vis[3] += g_state.gren_vz * dt_t;
+        const float gy = terrain_height(g_state.gren_vis[1], g_state.gren_vis[3], terrain_amp) + 0.08f;
+        if (g_state.gren_vis[2] < gy) {
+            g_state.gren_vis[2] = gy;
+            g_state.gren_vy = std::fabs(g_state.gren_vy) * 0.35f;
+            g_state.gren_vx *= 0.55f;
+            g_state.gren_vz *= 0.55f;
         }
-        const l01q::skel::RagdollSoA rag{
-            g_state.rag_x.data(), g_state.rag_y.data(), g_state.rag_z.data(),
-            g_state.rag_px.data(), g_state.rag_py.data(), g_state.rag_pz.data(),
-            g_state.rag_gy.data(), kStride};
-        const auto r0 = std::chrono::steady_clock::now();
-        l01q::skel::step_ragdoll_crowd<l01q::SimdF32>(rag, kRagParticles, kRagConstraints, rc, dt_t, -9.81f, 0.992f, 0.42f, 5);
-        const auto r1 = std::chrono::steady_clock::now();
-        g_state.last_rag_us = std::chrono::duration<double, std::micro>(r1 - r0).count();
-        g_state.last_fk_us = 0.0;
-        g_state.last_ik_us = 0.0;
-        g_state.last_bones_eval = rc * static_cast<int>(kRagParticles);
-        g_state.last_lod0 = 0; g_state.last_lod1 = 0; g_state.last_lod2 = rc;
-
-        // Map 15 simulated particles back into render_pos (31-bone LOD2 skeleton for crisp drawing)
-        for (int c = 0; c < rc; ++c) {
-            g_state.char_lod[c] = 2;
-            g_state.char_aiming[c] = 0;
-            float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
-            for (std::size_t p = 0; p < kRagParticles; ++p) {
-                const std::size_t idx = p * kStride + static_cast<std::size_t>(c);
-                const std::size_t b = kRagBones[p];
-                rp[b * 3 + 0] = g_state.rag_x[idx];
-                rp[b * 3 + 1] = g_state.rag_y[idx];
-                rp[b * 3 + 2] = g_state.rag_z[idx];
-            }
-            auto lerp_b = [&](std::size_t dst_b, std::size_t a, std::size_t b, float w) {
-                for (int k = 0; k < 3; ++k) rp[dst_b * 3 + k] = rp[a * 3 + k] + (rp[b * 3 + k] - rp[a * 3 + k]) * w;
-            };
-            lerp_b(1, 0, 3, 0.33f); lerp_b(2, 0, 3, 0.67f);
-            lerp_b(4, 3, 5, 0.50f); lerp_b(6, 3, 5, 1.35f);
-            lerp_b(10, 8, 9, 1.18f); lerp_b(11, 8, 9, 1.28f);
-            lerp_b(15, 13, 14, 1.18f); lerp_b(16, 13, 14, 1.28f);
-            lerp_b(17, 3, 18, 0.45f); lerp_b(21, 19, 20, 1.25f); lerp_b(22, 19, 20, 1.15f); lerp_b(23, 19, 20, 1.38f);
-            lerp_b(24, 3, 25, 0.45f); lerp_b(28, 26, 27, 1.25f); lerp_b(29, 26, 27, 1.15f); lerp_b(30, 26, 27, 1.38f);
-            if (g_state.slot_to_char[c] == 0) {
-                g_state.hero_pos[0] = rp[0]; g_state.hero_pos[1] = rp[1]; g_state.hero_pos[2] = rp[2];
-            }
+        g_state.gren_fuse -= dt_t;
+        if (g_state.gren_fuse <= 0.0f) {
+            g_state.gren_vis[0] = 0.0f;
+            detonate_at(g_state.gren_vis[1], g_state.gren_vis[2], g_state.gren_vis[3],
+                        g_state.gren_vis[8], 12.0f, num_chars);
         }
-        return;
     }
 
-    g_state.last_rag_us = 0.0;
-    if (is_walking) g_state.walk_time += dt_t;
-    const float wt = g_state.walk_time;
-
-    // 1. Dynamic LOD bucketing (Camera-Relative or Origin-Relative) into contiguous SoA slots!
+    // 1. Partition characters into contiguous buckets: [LOD0 | LOD1 | LOD2 | RAGDOLL]!
     std::array<int, kMaxChars> b0{}, b1{}, b2{};
-    int n_lod0 = 0, n_lod1 = 0, n_lod2 = 0;
+    int n_lod0 = 0, n_lod1 = 0, n_lod2 = 0, n_rag = 0;
     const float ref_x = cam_lod ? cam_x : 0.0f;
     const float ref_z = cam_lod ? cam_z : 0.0f;
 
     for (int id = 0; id < num_chars; ++id) {
+        if (g_state.char_ragdoll[id]) {
+            g_state.rag_ids[n_rag++] = id;
+            continue;
+        }
         const float rad = g_state.char_radius[id];
         const float spd = g_state.char_speed[id];
         const float theta = g_state.char_angle0[id] + (spd / std::max(rad, 0.5f)) * wt;
@@ -353,13 +366,16 @@ EXPORT_FN void crowd_step(
         }
     }
 
+    const int n_anim = n_lod0 + n_lod1 + n_lod2;
+    g_state.ragdoll_count = n_rag;
     int slot = 0;
-    for (int k = 0; k < n_lod0; ++k) { g_state.slot_to_char[slot] = b0[k]; g_state.char_lod[slot++] = 0; }
-    for (int k = 0; k < n_lod1; ++k) { g_state.slot_to_char[slot] = b1[k]; g_state.char_lod[slot++] = 1; }
-    for (int k = 0; k < n_lod2; ++k) { g_state.slot_to_char[slot] = b2[k]; g_state.char_lod[slot++] = 2; }
+    for (int k = 0; k < n_lod0; ++k) { g_state.slot_to_char[slot] = b0[k];              g_state.char_lod[slot++] = 0; }
+    for (int k = 0; k < n_lod1; ++k) { g_state.slot_to_char[slot] = b1[k];              g_state.char_lod[slot++] = 1; }
+    for (int k = 0; k < n_lod2; ++k) { g_state.slot_to_char[slot] = b2[k];              g_state.char_lod[slot++] = 2; }
+    for (int k = 0; k < n_rag;  ++k) { g_state.slot_to_char[slot] = g_state.rag_ids[k]; g_state.char_lod[slot++] = 3; }
 
-    // 2. Procedural locomotion (Walk vs Idle) + gait + finger curl written into contiguous LOD slots
-    for (int c = 0; c < num_chars; ++c) {
+    // 2. Procedural locomotion (Walk vs Idle) + gait + finger curl for ANIMATED characters [0..n_anim-1]
+    for (int c = 0; c < n_anim; ++c) {
         const int id = g_state.slot_to_char[c];
         const float rad = g_state.char_radius[id];
         const float spd = g_state.char_speed[id];
@@ -454,21 +470,25 @@ EXPORT_FN void crowd_step(
     const std::span<const int32_t> par128(anim::kRig128.parents);
 
     const auto t0 = std::chrono::steady_clock::now();
-    if (use_lod) {
-        if (n_lod0 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128, 128, n_lod0, 0);
-        if (n_lod1 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  68, n_lod1, n_lod0);
-        if (n_lod2 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  31, n_lod2, n_lod0 + n_lod1);
-        g_state.last_bones_eval = n_lod0 * 128 + n_lod1 * 68 + n_lod2 * 31;
+    if (n_anim > 0) {
+        if (use_lod) {
+            if (n_lod0 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128, 128, n_lod0, 0);
+            if (n_lod1 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  68, n_lod1, n_lod0);
+            if (n_lod2 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  31, n_lod2, n_lod0 + n_lod1);
+            g_state.last_bones_eval = n_lod0 * 128 + n_lod1 * 68 + n_lod2 * 31;
+        } else {
+            l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, n_anim);
+            g_state.last_bones_eval = n_anim * 128;
+        }
     } else {
-        l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, num_chars);
-        g_state.last_bones_eval = num_chars * 128;
+        g_state.last_bones_eval = 0;
     }
     const auto t1 = std::chrono::steady_clock::now();
     g_state.last_fk_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
     g_state.last_lod0 = n_lod0; g_state.last_lod1 = n_lod1; g_state.last_lod2 = n_lod2;
 
-    // 4. Extract world positions for JS renderer
-    for (int c = 0; c < num_chars; ++c) {
+    // 4. Extract world positions for animated characters [0..n_anim-1]
+    for (int c = 0; c < n_anim; ++c) {
         const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
         float* dst = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
         for (std::size_t b = 0; b < active_bones; ++b) {
@@ -486,8 +506,8 @@ EXPORT_FN void crowd_step(
 
     // 5. Optional Crowd SIMD128 FABRIK: Foot Placement IK (both legs) + Two-Handed Rifle Aiming IK (both arms!)
     g_state.last_ik_us = 0.0;
-    if (use_ik) {
-        const int ik_chars = use_lod ? (n_lod0 + n_lod1) : num_chars;
+    if (use_ik && n_anim > 0) {
+        const int ik_chars = use_lod ? (n_lod0 + n_lod1) : n_anim;
         if (ik_chars > 0) {
             constexpr std::array<std::size_t, 4> kLeftLeg  = {7, 8, 9, 10};
             constexpr std::array<std::size_t, 4> kRightLeg = {12, 13, 14, 15};
@@ -677,6 +697,69 @@ EXPORT_FN void crowd_step(
             }
         }
     }
+
+    // 6. Simultaneous PBD / Verlet Ragdoll step for blasted characters [n_anim..num_chars-1]!
+    g_state.last_rag_us = 0.0;
+    if (n_rag > 0) {
+        for (std::size_t p = 0; p < kRagParticles; ++p) {
+            const std::size_t off = p * kStride;
+            for (int k = 0; k < n_rag; ++k) {
+                const int id = g_state.rag_ids[k];
+                const std::size_t src = off + static_cast<std::size_t>(id);
+                const std::size_t dst = off + static_cast<std::size_t>(k);
+                g_state.rsim_x[dst]  = g_state.rag_x[src];
+                g_state.rsim_y[dst]  = g_state.rag_y[src];
+                g_state.rsim_z[dst]  = g_state.rag_z[src];
+                g_state.rsim_px[dst] = g_state.rag_px[src];
+                g_state.rsim_py[dst] = g_state.rag_py[src];
+                g_state.rsim_pz[dst] = g_state.rag_pz[src];
+                g_state.rsim_gy[dst] = terrain_height(g_state.rag_x[src], g_state.rag_z[src], terrain_amp) + 0.04f;
+            }
+        }
+        const l01q::skel::RagdollSoA rag{
+            g_state.rsim_x.data(), g_state.rsim_y.data(), g_state.rsim_z.data(),
+            g_state.rsim_px.data(), g_state.rsim_py.data(), g_state.rsim_pz.data(),
+            g_state.rsim_gy.data(), kStride};
+        const auto r0 = std::chrono::steady_clock::now();
+        l01q::skel::step_ragdoll_crowd<l01q::SimdF32>(rag, kRagParticles, kRagConstraints, n_rag, dt_t, -9.81f, 0.992f, 0.42f, 5);
+        const auto r1 = std::chrono::steady_clock::now();
+        g_state.last_rag_us = std::chrono::duration<double, std::micro>(r1 - r0).count();
+        g_state.last_bones_eval += n_rag * static_cast<int>(kRagParticles);
+
+        for (int k = 0; k < n_rag; ++k) {
+            const int id = g_state.rag_ids[k];
+            const int c_slot = n_anim + k;
+            g_state.char_aiming[c_slot] = 0;
+            float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c_slot) * kBones * 3;
+            for (std::size_t p = 0; p < kRagParticles; ++p) {
+                const std::size_t off = p * kStride;
+                const std::size_t src = off + static_cast<std::size_t>(k);
+                const std::size_t dst = off + static_cast<std::size_t>(id);
+                g_state.rag_x[dst]  = g_state.rsim_x[src];
+                g_state.rag_y[dst]  = g_state.rsim_y[src];
+                g_state.rag_z[dst]  = g_state.rsim_z[src];
+                g_state.rag_px[dst] = g_state.rsim_px[src];
+                g_state.rag_py[dst] = g_state.rsim_py[src];
+                g_state.rag_pz[dst] = g_state.rsim_pz[src];
+                const std::size_t b = kRagBones[p];
+                rp[b * 3 + 0] = g_state.rsim_x[src];
+                rp[b * 3 + 1] = g_state.rsim_y[src];
+                rp[b * 3 + 2] = g_state.rsim_z[src];
+            }
+            auto lerp_b = [&](std::size_t dst_b, std::size_t a, std::size_t b, float w) {
+                for (int j = 0; j < 3; ++j) rp[dst_b * 3 + j] = rp[a * 3 + j] + (rp[b * 3 + j] - rp[a * 3 + j]) * w;
+            };
+            lerp_b(1, 0, 3, 0.33f); lerp_b(2, 0, 3, 0.67f);
+            lerp_b(4, 3, 5, 0.50f); lerp_b(6, 3, 5, 1.35f);
+            lerp_b(10, 8, 9, 1.18f); lerp_b(11, 8, 9, 1.28f);
+            lerp_b(15, 13, 14, 1.18f); lerp_b(16, 13, 14, 1.28f);
+            lerp_b(17, 3, 18, 0.45f); lerp_b(21, 19, 20, 1.25f); lerp_b(22, 19, 20, 1.15f); lerp_b(23, 19, 20, 1.38f);
+            lerp_b(24, 3, 25, 0.45f); lerp_b(28, 26, 27, 1.25f); lerp_b(29, 26, 27, 1.15f); lerp_b(30, 26, 27, 1.38f);
+            if (id == 0) {
+                g_state.hero_pos[0] = rp[0]; g_state.hero_pos[1] = rp[1]; g_state.hero_pos[2] = rp[2];
+            }
+        }
+    }
 }
 
 EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
@@ -685,6 +768,7 @@ EXPORT_FN float* crowd_hand_targets_ptr() { return g_state.hand_tgt_pos.data(); 
 EXPORT_FN const uint8_t* crowd_aiming_ptr() { return g_state.char_aiming.data(); }
 EXPORT_FN float* crowd_aim_target_ptr() { return g_state.aim_target; }
 EXPORT_FN float* crowd_hero_pos_ptr() { return g_state.hero_pos; }
+EXPORT_FN float* crowd_grenade_ptr() { return g_state.gren_vis; }
 EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
 
@@ -692,7 +776,7 @@ EXPORT_FN const char* crowd_stats_json() {
     char buf[320];
     std::snprintf(buf, sizeof(buf),
         "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"rag_us\":%.1f,\"ragdoll\":%d,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
-        g_state.last_fk_us, g_state.last_ik_us, g_state.last_rag_us, g_state.ragdoll_active ? 1 : 0,
+        g_state.last_fk_us, g_state.last_ik_us, g_state.last_rag_us, g_state.ragdoll_count,
         g_state.last_bones_eval, g_state.last_lod0, g_state.last_lod1, g_state.last_lod2);
     g_json_buf = buf;
     return g_json_buf.c_str();
