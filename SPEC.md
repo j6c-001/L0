@@ -224,9 +224,11 @@ constexpr auto prog = l01q::compile<kHead + kBody>();
 
 ---
 
-## 10. Integration
+## 10. Integration & Modularity
 
-Include the umbrella header `#include <l01q/l01q.h>` or individual headers under `include/l01q/`.
+- For minimal compile times, include `#include <l01q/core.h>` plus only the specific domain headers you need (`<l01q/batch.h>`, `<l01q/ring.h>`, `<l01q/debug.h>`, `<l01q/runtime.h>`, etc.).
+- For convenience, `#include <l01q/l01q.h>` includes `<l01q/core.h>` and all optional domain/systems modules.
+- To strip built-in compiler modules (and reduce `consteval`/WASM stack usage), define `L01Q_NO_ANIM`, `L01Q_NO_LINALG` (implies `L01Q_NO_ANIM`), or `L01Q_MINIMAL` before including L01Q headers.
 
 ```cmake
 add_subdirectory(/path/to/LO ${CMAKE_BINARY_DIR}/l01q_build)

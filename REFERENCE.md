@@ -211,3 +211,28 @@ Optional 2nd template parameter `Streams` (e.g. `l01q::run_soa<l01q::SimdF32, 2>
 | **2D Bicubic LUT** | `<l01q/lut2d.h>` | `BicubicTable2D<NumU, NumV>` self-verifying Chebyshev bicubic table with hugepage support & AVX2 prefetching. |
 | **Benchmarking** | `<l01q/bench.h>` | `do_not_optimize`, `rdtsc_start`/`rdtsc_end` (x86 `rdtsc`/`rdtscp`, ARM64 `cntvct_el0`), `bench`, interleaved `compare`, Linux `PmuCounters` (`IPC`, `branch_misses`). |
 | **Hardware Probe** | `<l01q/hw.h>` | `VEC_BYTES`, `LANES_U64`, `LANES_U32`, `LANES_F64`, `LANES_F32`, `HAS_MASK_OPS`. |
+
+---
+
+## 4. Modularity, Slim Headers & Feature Opt-Outs
+
+Unused templates and `consteval` built-ins emit **0 bytes** in native C++ binaries. To also minimize **compile times**, **header coupling**, and **runtime-compiler WASM size**, L01Q separates its core from optional domain modules:
+
+### 4.1 Slim Core vs. Batteries-Included Umbrella
+- **`#include <l01q/core.h>`** — pulls in only the `consteval` compiler, IR, magic-div, branchless helpers, and hardware probe. Skips `ring.h`, `batch*.h`, `debug.h`, `lut2d.h`, `map.h`, `cal.h`, `lockfree.h`, `quant.h`, and `thread.h`. Include any of those individually only when needed.
+- **`#include <l01q/l01q.h>`** — batteries-included umbrella for quickstarts and demos.
+
+### 4.2 Compiler Built-in Opt-Out Macros
+Built-in modules (`builtins_linalg.h` and `builtins_anim.h`) are auto-discovered by `<l01q/compiler.h>` and can be stripped at compile time by defining macros before including L01Q (or via `-D` compiler flags):
+
+| Macro | Effect |
+| --- | --- |
+| `L01Q_NO_ANIM` | Omits `<l01q/builtins_anim.h>` (`translate`, `scale`, `shear2/3`, `trs`, `look_at`, `perspective`, `ortho`, `q*`, `nlerp`, `slerp`, `dq*`). |
+| `L01Q_NO_LINALG` | Omits `<l01q/builtins_linalg.h>` (`vec2..4`, `mat2..4`, `mul`, `det`, `inverse`, `rot*`), implies `L01Q_NO_ANIM`, and strips `elem_regs[16]` from `ExprVal`/`VarEntry` (saving ~4.6 KB of `consteval`/WASM stack per `Compiler` frame). |
+| `L01Q_MINIMAL` | Shorthand for `L01Q_NO_LINALG` + `L01Q_NO_ANIM` (scalar/bitwise/math-only compiler). |
+
+```cpp
+#define L01Q_MINIMAL          // optional: strip linalg + animation built-ins
+#include <l01q/core.h>        // slim core only (no ring/map/cal/lut2d/debug)
+#include <l01q/batch.h>       // add only the domain modules you use
+```

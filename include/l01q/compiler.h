@@ -34,6 +34,32 @@
 #define L01Q_HAS_SIMD_U64 0
 #endif
 
+#if defined(L01Q_MINIMAL)
+#  ifndef L01Q_NO_LINALG
+#    define L01Q_NO_LINALG
+#  endif
+#  ifndef L01Q_NO_ANIM
+#    define L01Q_NO_ANIM
+#  endif
+#endif
+#if defined(L01Q_NO_LINALG) && !defined(L01Q_NO_ANIM)
+#  define L01Q_NO_ANIM
+#endif
+
+#if !defined(L01Q_NO_LINALG) && __has_include(<l01q/builtins_linalg.h>)
+#include <l01q/builtins_linalg.h>
+#define L01Q_HAS_LINALG 1
+#else
+#define L01Q_HAS_LINALG 0
+#endif
+
+#if !defined(L01Q_NO_ANIM) && L01Q_HAS_LINALG && __has_include(<l01q/builtins_anim.h>)
+#include <l01q/builtins_anim.h>
+#define L01Q_HAS_ANIM 1
+#else
+#define L01Q_HAS_ANIM 0
+#endif
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -58,11 +84,24 @@ struct ExprVal {
     bool is_const = false;
     uint64_t const_val = 0;
     int8_t bf_idx = -1;
+#if L01Q_HAS_LINALG
     uint8_t vec_len = 0;
-    std::array<uint16_t, 4> vec_regs{};
     uint8_t mat_dim = 0;
-    std::array<uint16_t, 16> mat_regs{};
     bool is_dq = false;
+    std::array<uint16_t, 16> elem_regs{}; // vec: [0..vec_len-1], mat: [0..dim*dim-1], dq: [0..3]=real [4..7]=dual
+
+    static constexpr ExprVal make_vec(uint8_t n, std::array<uint16_t, 4> r) noexcept {
+        ExprVal e{r[0], ValueType::F64, false, 0, -1, n, 0, false, {}};
+        for (uint8_t i = 0; i < n; ++i) e.elem_regs[i] = r[i];
+        return e;
+    }
+    static constexpr ExprVal make_mat(uint8_t d, std::array<uint16_t, 16> r) noexcept {
+        return ExprVal{r[0], ValueType::F64, false, 0, -1, 0, d, false, r};
+    }
+    static constexpr ExprVal make_dq(std::array<uint16_t, 16> r) noexcept {
+        return ExprVal{r[0], ValueType::F64, false, 0, -1, 0, 0, true, r};
+    }
+#endif
 };
 
 struct VarEntry {
@@ -75,11 +114,12 @@ struct VarEntry {
     int8_t bf_idx = -1;
     int8_t param_idx = -1;
     bool committed = false;
+#if L01Q_HAS_LINALG
     uint8_t vec_len = 0;
-    std::array<uint16_t, 4> vec_regs{};
     uint8_t mat_dim = 0;
-    std::array<uint16_t, 16> mat_regs{};
     bool is_dq = false;
+    std::array<uint16_t, 16> elem_regs{};
+#endif
 };
 
 struct Compiler {
@@ -126,6 +166,18 @@ struct Compiler {
             inst.col = cur.col;
         }
         ir.insts[ir.inst_count++] = inst;
+    }
+
+    constexpr uint16_t emit_f64_imm(double val) {
+        const uint16_t r = alloc_reg();
+        emit(Inst{Op::LoadImm, ValueType::F64, r, 0, 0, 0, std::bit_cast<uint64_t>(val), {}});
+        return r;
+    }
+
+    constexpr uint16_t emit_fop(Op op, uint16_t s1, uint16_t s2 = 0) {
+        const uint16_t r = alloc_reg();
+        emit(Inst{op, ValueType::F64, r, s1, s2, 0, 0, {}});
+        return r;
     }
 
     constexpr int8_t find_bitfield(std::string_view name) const {
@@ -480,9 +532,17 @@ struct Compiler {
             if (is_mut) {
                 const uint16_t slot = alloc_reg();
                 emit(Inst{Op::Mov, vt, slot, rhs.reg, 0, 0, 0, {}});
-                push_var(VarEntry{vname, slot, vt, true, false, 0, bfi, -1, false, rhs.vec_len, rhs.vec_regs, rhs.mat_dim, rhs.mat_regs, rhs.is_dq});
+#if L01Q_HAS_LINALG
+                push_var(VarEntry{vname, slot, vt, true, false, 0, bfi, -1, false, rhs.vec_len, rhs.mat_dim, rhs.is_dq, rhs.elem_regs});
+#else
+                push_var(VarEntry{vname, slot, vt, true, false, 0, bfi, -1, false});
+#endif
             } else {
-                push_var(VarEntry{vname, rhs.reg, vt, false, rhs.is_const, rhs.const_val, bfi, -1, false, rhs.vec_len, rhs.vec_regs, rhs.mat_dim, rhs.mat_regs, rhs.is_dq});
+#if L01Q_HAS_LINALG
+                push_var(VarEntry{vname, rhs.reg, vt, false, rhs.is_const, rhs.const_val, bfi, -1, false, rhs.vec_len, rhs.mat_dim, rhs.is_dq, rhs.elem_regs});
+#else
+                push_var(VarEntry{vname, rhs.reg, vt, false, rhs.is_const, rhs.const_val, bfi, -1, false});
+#endif
             }
             return;
         }
@@ -1160,17 +1220,6 @@ struct Compiler {
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
-                // Helper lambdas for desugared float/math intrinsics
-                auto emit_f64_imm = [&](double val) -> uint16_t {
-                    const uint16_t r = alloc_reg();
-                    emit(Inst{Op::LoadImm, ValueType::F64, r, 0, 0, 0, std::bit_cast<uint64_t>(val), {}});
-                    return r;
-                };
-                auto emit_fop = [&](Op op, uint16_t s1, uint16_t s2 = 0) -> uint16_t {
-                    const uint16_t r = alloc_reg();
-                    emit(Inst{op, ValueType::F64, r, s1, s2, 0, 0, {}});
-                    return r;
-                };
                 if (mname == "fract") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after fract");
                     const uint16_t fl = emit_fop(Op::Floor, x.reg);
@@ -1321,871 +1370,18 @@ struct Compiler {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after as_bool");
                     return ExprVal{x.reg, ValueType::Bool, x.is_const, x.const_val};
                 }
-                if (name == "vec2") {
-                    const ExprVal x = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec2");
-                    const ExprVal y = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after vec2");
-                    return ExprVal{x.reg, ValueType::F64, false, 0, -1, 2, {x.reg, y.reg, 0, 0}};
+#if L01Q_HAS_LINALG
+                {
+                    ExprVal ext_out{};
+                    if (try_parse_linalg_builtin(*this, name, ext_out)) return ext_out;
                 }
-                if (name == "vec3") {
-                    const ExprVal x = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec3");
-                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec3");
-                    const ExprVal z = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after vec3");
-                    return ExprVal{x.reg, ValueType::F64, false, 0, -1, 3, {x.reg, y.reg, z.reg, 0}};
+#endif
+#if L01Q_HAS_ANIM
+                {
+                    ExprVal ext_out{};
+                    if (try_parse_anim_builtin(*this, name, ext_out)) return ext_out;
                 }
-                if (name == "vec4") {
-                    const ExprVal x = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec4");
-                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec4");
-                    const ExprVal z = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in vec4");
-                    const ExprVal w = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after vec4");
-                    return ExprVal{x.reg, ValueType::F64, false, 0, -1, 4, {x.reg, y.reg, z.reg, w.reg}};
-                }
-                if (name == "dot") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dot");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dot");
-                    if (a.vec_len == 0 || a.vec_len != b.vec_len) {
-                        throw "l01q::Compiler: dot() requires two vec3 or two vec4 operands";
-                    }
-                    uint16_t acc = alloc_reg();
-                    emit(Inst{Op::Mul, ValueType::F64, acc, a.vec_regs[0], b.vec_regs[0], 0, 0, {}});
-                    for (uint8_t k = 1; k < a.vec_len; ++k) {
-                        const uint16_t prod = alloc_reg();
-                        emit(Inst{Op::Mul, ValueType::F64, prod, a.vec_regs[k], b.vec_regs[k], 0, 0, {}});
-                        const uint16_t sum = alloc_reg();
-                        emit(Inst{Op::Add, ValueType::F64, sum, acc, prod, 0, 0, {}});
-                        acc = sum;
-                    }
-                    return ExprVal{acc, ValueType::F64, false, 0};
-                }
-                if (name == "cross") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in cross");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after cross");
-                    if (a.vec_len != 3 || b.vec_len != 3) {
-                        throw "l01q::Compiler: cross() requires two vec3 operands";
-                    }
-                    auto comp = [&](uint8_t i1, uint8_t i2) -> uint16_t {
-                        const uint16_t p1 = alloc_reg();
-                        const uint16_t p2 = alloc_reg();
-                        const uint16_t d  = alloc_reg();
-                        emit(Inst{Op::Mul, ValueType::F64, p1, a.vec_regs[i1], b.vec_regs[i2], 0, 0, {}});
-                        emit(Inst{Op::Mul, ValueType::F64, p2, a.vec_regs[i2], b.vec_regs[i1], 0, 0, {}});
-                        emit(Inst{Op::Sub, ValueType::F64, d, p1, p2, 0, 0, {}});
-                        return d;
-                    };
-                    const uint16_t rx = comp(1, 2);
-                    const uint16_t ry = comp(2, 0);
-                    const uint16_t rz = comp(0, 1);
-                    return ExprVal{rx, ValueType::F64, false, 0, -1, 3, {rx, ry, rz, 0}};
-                }
-                if (name == "length") {
-                    const ExprVal v = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after length");
-                    if (v.vec_len == 0) throw "l01q::Compiler: length() requires a vec2, vec3, or vec4 operand";
-                    uint16_t acc = alloc_reg();
-                    emit(Inst{Op::Mul, ValueType::F64, acc, v.vec_regs[0], v.vec_regs[0], 0, 0, {}});
-                    for (uint8_t k = 1; k < v.vec_len; ++k) {
-                        const uint16_t p = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, p, v.vec_regs[k], v.vec_regs[k], 0, 0, {}});
-                        const uint16_t s = alloc_reg(); emit(Inst{Op::Add, ValueType::F64, s, acc, p, 0, 0, {}});
-                        acc = s;
-                    }
-                    const uint16_t dst = alloc_reg();
-                    emit(Inst{Op::FastSqrt, ValueType::F64, dst, acc, 0, 0, 0, {}});
-                    return ExprVal{dst, ValueType::F64, false, 0};
-                }
-                if (name == "distance") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in distance");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after distance");
-                    if (a.vec_len == 0 || a.vec_len != b.vec_len) throw "l01q::Compiler: distance() requires two matching vec operands";
-                    uint16_t acc = 0;
-                    for (uint8_t k = 0; k < a.vec_len; ++k) {
-                        const uint16_t d = alloc_reg(); emit(Inst{Op::Sub, ValueType::F64, d, a.vec_regs[k], b.vec_regs[k], 0, 0, {}});
-                        const uint16_t p = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, p, d, d, 0, 0, {}});
-                        if (k == 0) acc = p;
-                        else { const uint16_t s = alloc_reg(); emit(Inst{Op::Add, ValueType::F64, s, acc, p, 0, 0, {}}); acc = s; }
-                    }
-                    const uint16_t dst = alloc_reg();
-                    emit(Inst{Op::FastSqrt, ValueType::F64, dst, acc, 0, 0, 0, {}});
-                    return ExprVal{dst, ValueType::F64, false, 0};
-                }
-                if (name == "normalize") {
-                    const ExprVal v = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after normalize");
-                    if (v.vec_len == 0) throw "l01q::Compiler: normalize() requires a vec2, vec3, or vec4 operand";
-                    uint16_t acc = alloc_reg();
-                    emit(Inst{Op::Mul, ValueType::F64, acc, v.vec_regs[0], v.vec_regs[0], 0, 0, {}});
-                    for (uint8_t k = 1; k < v.vec_len; ++k) {
-                        const uint16_t p = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, p, v.vec_regs[k], v.vec_regs[k], 0, 0, {}});
-                        const uint16_t s = alloc_reg(); emit(Inst{Op::Add, ValueType::F64, s, acc, p, 0, 0, {}});
-                        acc = s;
-                    }
-                    const uint16_t eps = alloc_reg(); emit(Inst{Op::LoadImm, ValueType::F64, eps, 0, 0, 0, std::bit_cast<uint64_t>(1e-30), {}});
-                    const uint16_t safe = alloc_reg(); emit(Inst{Op::Max, ValueType::F64, safe, acc, eps, 0, 0, {}});
-                    const uint16_t inv = alloc_reg(); emit(Inst{Op::FastRsqrt, ValueType::F64, inv, safe, 0, 0, 0, {}});
-                    std::array<uint16_t, 4> out_r{};
-                    for (uint8_t k = 0; k < v.vec_len; ++k) {
-                        out_r[k] = alloc_reg();
-                        emit(Inst{Op::Mul, ValueType::F64, out_r[k], v.vec_regs[k], inv, 0, 0, {}});
-                    }
-                    return ExprVal{out_r[0], ValueType::F64, false, 0, -1, v.vec_len, out_r};
-                }
-                if (name == "reflect") {
-                    const ExprVal inc = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in reflect");
-                    const ExprVal nrm = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after reflect");
-                    if (inc.vec_len == 0 || inc.vec_len != nrm.vec_len) throw "l01q::Compiler: reflect() requires two matching vec operands";
-                    uint16_t dp = alloc_reg();
-                    emit(Inst{Op::Mul, ValueType::F64, dp, inc.vec_regs[0], nrm.vec_regs[0], 0, 0, {}});
-                    for (uint8_t k = 1; k < inc.vec_len; ++k) {
-                        const uint16_t p = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, p, inc.vec_regs[k], nrm.vec_regs[k], 0, 0, {}});
-                        const uint16_t s = alloc_reg(); emit(Inst{Op::Add, ValueType::F64, s, dp, p, 0, 0, {}});
-                        dp = s;
-                    }
-                    const uint16_t two = alloc_reg(); emit(Inst{Op::LoadImm, ValueType::F64, two, 0, 0, 0, std::bit_cast<uint64_t>(2.0), {}});
-                    const uint16_t k2  = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, k2, two, dp, 0, 0, {}});
-                    std::array<uint16_t, 4> out_r{};
-                    for (uint8_t k = 0; k < inc.vec_len; ++k) {
-                        const uint16_t m = alloc_reg(); emit(Inst{Op::Mul, ValueType::F64, m, k2, nrm.vec_regs[k], 0, 0, {}});
-                        out_r[k] = alloc_reg(); emit(Inst{Op::Sub, ValueType::F64, out_r[k], inc.vec_regs[k], m, 0, 0, {}});
-                    }
-                    return ExprVal{out_r[0], ValueType::F64, false, 0, -1, inc.vec_len, out_r};
-                }
-                if (name == "project") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in project");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after project");
-                    if (a.vec_len == 0 || a.vec_len != b.vec_len) throw "l01q::Compiler: project() requires two matching vec operands";
-                    uint16_t ab = emit_fop(Op::Mul, a.vec_regs[0], b.vec_regs[0]);
-                    uint16_t bb = emit_fop(Op::Mul, b.vec_regs[0], b.vec_regs[0]);
-                    for (uint8_t k = 1; k < a.vec_len; ++k) {
-                        ab = emit_fop(Op::Add, ab, emit_fop(Op::Mul, a.vec_regs[k], b.vec_regs[k]));
-                        bb = emit_fop(Op::Add, bb, emit_fop(Op::Mul, b.vec_regs[k], b.vec_regs[k]));
-                    }
-                    const uint16_t sc = emit_fop(Op::FDiv, ab, emit_fop(Op::Max, bb, emit_f64_imm(1e-30)));
-                    std::array<uint16_t, 4> out_r{};
-                    for (uint8_t k = 0; k < a.vec_len; ++k) out_r[k] = emit_fop(Op::Mul, b.vec_regs[k], sc);
-                    return ExprVal{out_r[0], ValueType::F64, false, 0, -1, a.vec_len, out_r};
-                }
-                if (name == "refract") {
-                    const ExprVal inc = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in refract");
-                    const ExprVal nrm = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in refract");
-                    const ExprVal eta = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after refract");
-                    if (inc.vec_len == 0 || inc.vec_len != nrm.vec_len) throw "l01q::Compiler: refract() requires two matching vec operands";
-                    uint16_t dni = emit_fop(Op::Mul, nrm.vec_regs[0], inc.vec_regs[0]);
-                    for (uint8_t k = 1; k < inc.vec_len; ++k) {
-                        dni = emit_fop(Op::Add, dni, emit_fop(Op::Mul, nrm.vec_regs[k], inc.vec_regs[k]));
-                    }
-                    const uint16_t one  = emit_f64_imm(1.0);
-                    const uint16_t zero = emit_f64_imm(0.0);
-                    const uint16_t eta2 = emit_fop(Op::Mul, eta.reg, eta.reg);
-                    const uint16_t k_v  = emit_fop(Op::Sub, one, emit_fop(Op::Mul, eta2, emit_fop(Op::Sub, one, emit_fop(Op::Mul, dni, dni))));
-                    const uint16_t ok   = alloc_reg(); emit(Inst{Op::Ge, ValueType::F64, ok, k_v, zero, 0, 0, {}});
-                    const uint16_t sk   = emit_fop(Op::FastSqrt, emit_fop(Op::Max, k_v, zero));
-                    const uint16_t fac  = emit_fop(Op::Add, emit_fop(Op::Mul, eta.reg, dni), sk);
-                    std::array<uint16_t, 4> out_r{};
-                    for (uint8_t k = 0; k < inc.vec_len; ++k) {
-                        const uint16_t raw = emit_fop(Op::Sub, emit_fop(Op::Mul, eta.reg, inc.vec_regs[k]), emit_fop(Op::Mul, fac, nrm.vec_regs[k]));
-                        out_r[k] = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, out_r[k], ok, raw, zero, 0, {}});
-                        ++ir.selects_emitted;
-                    }
-                    return ExprVal{out_r[0], ValueType::F64, false, 0, -1, inc.vec_len, out_r};
-                }
-                // Quaternions (stored as vec4(x, y, z, w))
-                if (name == "qmul") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qmul");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qmul");
-                    if (a.vec_len != 4 || b.vec_len != 4) throw "l01q::Compiler: qmul() requires two vec4 quaternions";
-                    const uint16_t ax = a.vec_regs[0], ay = a.vec_regs[1], az = a.vec_regs[2], aw = a.vec_regs[3];
-                    const uint16_t bx = b.vec_regs[0], by = b.vec_regs[1], bz = b.vec_regs[2], bw = b.vec_regs[3];
-                    const uint16_t rx = emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, aw, bx), emit_fop(Op::Mul, ax, bw)), emit_fop(Op::Mul, ay, bz)), emit_fop(Op::Mul, az, by));
-                    const uint16_t ry = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, aw, by), emit_fop(Op::Mul, ax, bz)), emit_fop(Op::Mul, ay, bw)), emit_fop(Op::Mul, az, bx));
-                    const uint16_t rz = emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Mul, aw, bz), emit_fop(Op::Mul, ax, by)), emit_fop(Op::Mul, ay, bx)), emit_fop(Op::Mul, az, bw));
-                    const uint16_t rw = emit_fop(Op::Sub, emit_fop(Op::Sub, emit_fop(Op::Sub, emit_fop(Op::Mul, aw, bw), emit_fop(Op::Mul, ax, bx)), emit_fop(Op::Mul, ay, by)), emit_fop(Op::Mul, az, bz));
-                    return ExprVal{rx, ValueType::F64, false, 0, -1, 4, {rx, ry, rz, rw}};
-                }
-                if (name == "qrot") {
-                    const ExprVal q = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qrot");
-                    const ExprVal v = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qrot");
-                    if (q.vec_len != 4 || v.vec_len != 3) throw "l01q::Compiler: qrot(q, v) requires vec4 quaternion and vec3 vector";
-                    const uint16_t qx = q.vec_regs[0], qy = q.vec_regs[1], qz = q.vec_regs[2], qw = q.vec_regs[3];
-                    const uint16_t vx = v.vec_regs[0], vy = v.vec_regs[1], vz = v.vec_regs[2];
-                    const uint16_t two = emit_f64_imm(2.0);
-                    // t = 2 * cross(q.xyz, v)
-                    const uint16_t tx = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, qy, vz), emit_fop(Op::Mul, qz, vy)));
-                    const uint16_t ty = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, qz, vx), emit_fop(Op::Mul, qx, vz)));
-                    const uint16_t tz = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, qx, vy), emit_fop(Op::Mul, qy, vx)));
-                    // out = v + q.w * t + cross(q.xyz, t)
-                    const uint16_t cx = emit_fop(Op::Sub, emit_fop(Op::Mul, qy, tz), emit_fop(Op::Mul, qz, ty));
-                    const uint16_t cy = emit_fop(Op::Sub, emit_fop(Op::Mul, qz, tx), emit_fop(Op::Mul, qx, tz));
-                    const uint16_t cz = emit_fop(Op::Sub, emit_fop(Op::Mul, qx, ty), emit_fop(Op::Mul, qy, tx));
-                    const uint16_t rx = emit_fop(Op::Add, emit_fop(Op::Add, vx, emit_fop(Op::Mul, qw, tx)), cx);
-                    const uint16_t ry = emit_fop(Op::Add, emit_fop(Op::Add, vy, emit_fop(Op::Mul, qw, ty)), cy);
-                    const uint16_t rz = emit_fop(Op::Add, emit_fop(Op::Add, vz, emit_fop(Op::Mul, qw, tz)), cz);
-                    return ExprVal{rx, ValueType::F64, false, 0, -1, 3, {rx, ry, rz, 0}};
-                }
-                if (name == "nlerp") {
-                    const ExprVal q1 = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in nlerp");
-                    const ExprVal q2 = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in nlerp");
-                    const ExprVal t  = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after nlerp");
-                    if (q1.vec_len != 4 || q2.vec_len != 4) throw "l01q::Compiler: nlerp(q1, q2, t) requires two vec4 quaternions";
-                    uint16_t dp = emit_fop(Op::Mul, q1.vec_regs[0], q2.vec_regs[0]);
-                    for (uint8_t k = 1; k < 4; ++k) dp = emit_fop(Op::Add, dp, emit_fop(Op::Mul, q1.vec_regs[k], q2.vec_regs[k]));
-                    const uint16_t neg = alloc_reg(); emit(Inst{Op::Lt, ValueType::F64, neg, dp, emit_f64_imm(0.0), 0, 0, {}});
-                    const uint16_t sgn = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, sgn, neg, emit_f64_imm(-1.0), emit_f64_imm(1.0), 0, {}});
-                    ++ir.selects_emitted;
-                    const uint16_t omt = emit_fop(Op::Sub, emit_f64_imm(1.0), t.reg);
-                    std::array<uint16_t, 4> b{};
-                    uint16_t len2 = 0;
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        const uint16_t q2s = emit_fop(Op::Mul, q2.vec_regs[k], sgn);
-                        b[k] = emit_fop(Op::Add, emit_fop(Op::Mul, q1.vec_regs[k], omt), emit_fop(Op::Mul, q2s, t.reg));
-                        const uint16_t p = emit_fop(Op::Mul, b[k], b[k]);
-                        len2 = (k == 0) ? p : emit_fop(Op::Add, len2, p);
-                    }
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, len2, emit_f64_imm(1e-30)));
-                    std::array<uint16_t, 4> out_r{};
-                    for (uint8_t k = 0; k < 4; ++k) out_r[k] = emit_fop(Op::Mul, b[k], inv);
-                    return ExprVal{out_r[0], ValueType::F64, false, 0, -1, 4, out_r};
-                }
-                if (name == "qconj") {
-                    const ExprVal q = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qconj");
-                    if (q.vec_len != 4) throw "l01q::Compiler: qconj(q) requires a vec4 quaternion";
-                    std::array<uint16_t, 4> o{emit_fop(Op::Neg, q.vec_regs[0]), emit_fop(Op::Neg, q.vec_regs[1]), emit_fop(Op::Neg, q.vec_regs[2]), q.vec_regs[3]};
-                    return ExprVal{o[0], ValueType::F64, false, 0, -1, 4, o};
-                }
-                if (name == "qaxis") {
-                    const ExprVal ax = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qaxis");
-                    const ExprVal ang = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qaxis");
-                    if (ax.vec_len != 3) throw "l01q::Compiler: qaxis(axis, angle) requires a vec3 axis";
-                    uint16_t len2 = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, ax.vec_regs[0], ax.vec_regs[0]), emit_fop(Op::Mul, ax.vec_regs[1], ax.vec_regs[1])), emit_fop(Op::Mul, ax.vec_regs[2], ax.vec_regs[2]));
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, len2, emit_f64_imm(1e-30)));
-                    const uint16_t half = emit_fop(Op::Mul, ang.reg, emit_f64_imm(0.5));
-                    const uint16_t s = emit_fop(Op::Mul, emit_fop(Op::FastSin, half), inv);
-                    const uint16_t c = emit_fop(Op::FastCos, half);
-                    std::array<uint16_t, 4> o{emit_fop(Op::Mul, ax.vec_regs[0], s), emit_fop(Op::Mul, ax.vec_regs[1], s), emit_fop(Op::Mul, ax.vec_regs[2], s), c};
-                    return ExprVal{o[0], ValueType::F64, false, 0, -1, 4, o};
-                }
-                if (name == "qeuler") {
-                    const ExprVal rx = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qeuler");
-                    const ExprVal ry = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qeuler");
-                    const ExprVal rz = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qeuler");
-                    const uint16_t half = emit_f64_imm(0.5);
-                    const uint16_t hx = emit_fop(Op::Mul, rx.reg, half), hy = emit_fop(Op::Mul, ry.reg, half), hz = emit_fop(Op::Mul, rz.reg, half);
-                    const uint16_t cx = emit_fop(Op::FastCos, hx), sx = emit_fop(Op::FastSin, hx);
-                    const uint16_t cy = emit_fop(Op::FastCos, hy), sy = emit_fop(Op::FastSin, hy);
-                    const uint16_t cz = emit_fop(Op::FastCos, hz), sz = emit_fop(Op::FastSin, hz);
-                    const uint16_t ox = emit_fop(Op::Sub, emit_fop(Op::Mul, emit_fop(Op::Mul, sx, cy), cz), emit_fop(Op::Mul, emit_fop(Op::Mul, cx, sy), sz));
-                    const uint16_t oy = emit_fop(Op::Add, emit_fop(Op::Mul, emit_fop(Op::Mul, cx, sy), cz), emit_fop(Op::Mul, emit_fop(Op::Mul, sx, cy), sz));
-                    const uint16_t oz = emit_fop(Op::Sub, emit_fop(Op::Mul, emit_fop(Op::Mul, cx, cy), sz), emit_fop(Op::Mul, emit_fop(Op::Mul, sx, sy), cz));
-                    const uint16_t ow = emit_fop(Op::Add, emit_fop(Op::Mul, emit_fop(Op::Mul, cx, cy), cz), emit_fop(Op::Mul, emit_fop(Op::Mul, sx, sy), sz));
-                    return ExprVal{ox, ValueType::F64, false, 0, -1, 4, {ox, oy, oz, ow}};
-                }
-                if (name == "slerp") {
-                    const ExprVal q1 = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in slerp");
-                    const ExprVal q2 = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in slerp");
-                    const ExprVal t  = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after slerp");
-                    if (q1.vec_len != 4 || q2.vec_len != 4) throw "l01q::Compiler: slerp(q1, q2, t) requires two vec4 quaternions";
-                    uint16_t dp = emit_fop(Op::Mul, q1.vec_regs[0], q2.vec_regs[0]);
-                    for (uint8_t k = 1; k < 4; ++k) dp = emit_fop(Op::Add, dp, emit_fop(Op::Mul, q1.vec_regs[k], q2.vec_regs[k]));
-                    const uint16_t neg = alloc_reg(); emit(Inst{Op::Lt, ValueType::F64, neg, dp, emit_f64_imm(0.0), 0, 0, {}});
-                    const uint16_t sgn = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, sgn, neg, emit_f64_imm(-1.0), emit_f64_imm(1.0), 0, {}});
-                    ++ir.selects_emitted;
-                    const uint16_t dp_pos = emit_fop(Op::Min, emit_fop(Op::Mul, dp, sgn), emit_f64_imm(1.0));
-                    const uint16_t theta = emit_fop(Op::FastAcos, dp_pos);
-                    const uint16_t inv_sin = emit_fop(Op::FDiv, emit_f64_imm(1.0), emit_fop(Op::Max, emit_fop(Op::FastSin, theta), emit_f64_imm(1e-12)));
-                    const uint16_t omt = emit_fop(Op::Sub, emit_f64_imm(1.0), t.reg);
-                    const uint16_t w1_s = emit_fop(Op::Mul, emit_fop(Op::FastSin, emit_fop(Op::Mul, omt, theta)), inv_sin);
-                    const uint16_t w2_s = emit_fop(Op::Mul, emit_fop(Op::FastSin, emit_fop(Op::Mul, t.reg, theta)), inv_sin);
-                    const uint16_t near_lin = alloc_reg(); emit(Inst{Op::Gt, ValueType::F64, near_lin, dp_pos, emit_f64_imm(0.9995), 0, 0, {}});
-                    const uint16_t w1 = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, w1, near_lin, omt, w1_s, 0, {}});
-                    const uint16_t w2 = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, w2, near_lin, t.reg, w2_s, 0, {}});
-                    ir.selects_emitted += 2;
-                    std::array<uint16_t, 4> b{};
-                    uint16_t len2 = 0;
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        const uint16_t q2s = emit_fop(Op::Mul, q2.vec_regs[k], sgn);
-                        b[k] = emit_fop(Op::Add, emit_fop(Op::Mul, q1.vec_regs[k], w1), emit_fop(Op::Mul, q2s, w2));
-                        const uint16_t p = emit_fop(Op::Mul, b[k], b[k]);
-                        len2 = (k == 0) ? p : emit_fop(Op::Add, len2, p);
-                    }
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, len2, emit_f64_imm(1e-30)));
-                    std::array<uint16_t, 4> o{};
-                    for (uint8_t k = 0; k < 4; ++k) o[k] = emit_fop(Op::Mul, b[k], inv);
-                    return ExprVal{o[0], ValueType::F64, false, 0, -1, 4, o};
-                }
-                if (name == "qmat3" || name == "qmat4") {
-                    const ExprVal q = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qmat3/qmat4");
-                    if (q.vec_len != 4) throw "l01q::Compiler: qmat3/qmat4 requires a vec4 quaternion";
-                    const uint16_t x = q.vec_regs[0], y = q.vec_regs[1], z = q.vec_regs[2], w = q.vec_regs[3];
-                    const uint16_t two = emit_f64_imm(2.0), one = emit_f64_imm(1.0);
-                    const uint16_t x2 = emit_fop(Op::Mul, two, x), y2 = emit_fop(Op::Mul, two, y), z2 = emit_fop(Op::Mul, two, z);
-                    const uint16_t xx = emit_fop(Op::Mul, x, x2), yy = emit_fop(Op::Mul, y, y2), zz = emit_fop(Op::Mul, z, z2);
-                    const uint16_t xy = emit_fop(Op::Mul, x, y2), xz = emit_fop(Op::Mul, x, z2), yz = emit_fop(Op::Mul, y, z2);
-                    const uint16_t wx = emit_fop(Op::Mul, w, x2), wy = emit_fop(Op::Mul, w, y2), wz = emit_fop(Op::Mul, w, z2);
-                    const uint16_t r00 = emit_fop(Op::Sub, one, emit_fop(Op::Add, yy, zz));
-                    const uint16_t r01 = emit_fop(Op::Sub, xy, wz);
-                    const uint16_t r02 = emit_fop(Op::Add, xz, wy);
-                    const uint16_t r10 = emit_fop(Op::Add, xy, wz);
-                    const uint16_t r11 = emit_fop(Op::Sub, one, emit_fop(Op::Add, xx, zz));
-                    const uint16_t r12 = emit_fop(Op::Sub, yz, wx);
-                    const uint16_t r20 = emit_fop(Op::Sub, xz, wy);
-                    const uint16_t r21 = emit_fop(Op::Add, yz, wx);
-                    const uint16_t r22 = emit_fop(Op::Sub, one, emit_fop(Op::Add, xx, yy));
-                    std::array<uint16_t, 16> m{};
-                    if (name == "qmat3") {
-                        m[0]=r00; m[1]=r01; m[2]=r02;
-                        m[3]=r10; m[4]=r11; m[5]=r12;
-                        m[6]=r20; m[7]=r21; m[8]=r22;
-                        return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 3, m};
-                    }
-                    const uint16_t zr = emit_f64_imm(0.0);
-                    m[0]=r00; m[1]=r01; m[2]=r02; m[3]=zr;
-                    m[4]=r10; m[5]=r11; m[6]=r12; m[7]=zr;
-                    m[8]=r20; m[9]=r21; m[10]=r22; m[11]=zr;
-                    m[12]=zr; m[13]=zr; m[14]=zr; m[15]=one;
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "qtwist") {
-                    const ExprVal q = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in qtwist");
-                    const ExprVal ax = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after qtwist");
-                    if (q.vec_len != 4 || ax.vec_len != 3) throw "l01q::Compiler: qtwist(q, axis) requires vec4 quat and vec3 axis";
-                    const uint16_t ax_l2 = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, ax.vec_regs[0], ax.vec_regs[0]), emit_fop(Op::Mul, ax.vec_regs[1], ax.vec_regs[1])), emit_fop(Op::Mul, ax.vec_regs[2], ax.vec_regs[2]));
-                    const uint16_t ax_inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, ax_l2, emit_f64_imm(1e-30)));
-                    const uint16_t nx = emit_fop(Op::Mul, ax.vec_regs[0], ax_inv);
-                    const uint16_t ny = emit_fop(Op::Mul, ax.vec_regs[1], ax_inv);
-                    const uint16_t nz = emit_fop(Op::Mul, ax.vec_regs[2], ax_inv);
-                    const uint16_t proj = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, q.vec_regs[0], nx), emit_fop(Op::Mul, q.vec_regs[1], ny)), emit_fop(Op::Mul, q.vec_regs[2], nz));
-                    const uint16_t px = emit_fop(Op::Mul, nx, proj), py = emit_fop(Op::Mul, ny, proj), pz = emit_fop(Op::Mul, nz, proj);
-                    const uint16_t pw = q.vec_regs[3];
-                    const uint16_t l2 = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, px, px), emit_fop(Op::Mul, py, py)), emit_fop(Op::Add, emit_fop(Op::Mul, pz, pz), emit_fop(Op::Mul, pw, pw)));
-                    const uint16_t degen = alloc_reg(); emit(Inst{Op::Lt, ValueType::F64, degen, l2, emit_f64_imm(1e-24), 0, 0, {}});
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, l2, emit_f64_imm(1e-30)));
-                    const uint16_t z0 = emit_f64_imm(0.0), one = emit_f64_imm(1.0);
-                    const uint16_t ox = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, ox, degen, z0, emit_fop(Op::Mul, px, inv), 0, {}});
-                    const uint16_t oy = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, oy, degen, z0, emit_fop(Op::Mul, py, inv), 0, {}});
-                    const uint16_t oz = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, oz, degen, z0, emit_fop(Op::Mul, pz, inv), 0, {}});
-                    const uint16_t ow = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, ow, degen, one, emit_fop(Op::Mul, pw, inv), 0, {}});
-                    ir.selects_emitted += 4;
-                    return ExprVal{ox, ValueType::F64, false, 0, -1, 4, {ox, oy, oz, ow}};
-                }
-                // Dual Quaternions (rigid transforms: real vec4 in mat_regs[0..3], dual vec4 in mat_regs[4..7])
-                if (name == "dq") {
-                    const ExprVal qr = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq");
-                    const ExprVal qd = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq");
-                    if (qr.vec_len != 4 || qd.vec_len != 4) throw "l01q::Compiler: dq(real, dual) requires two vec4 quaternions";
-                    std::array<uint16_t, 16> regs{};
-                    for (uint8_t k = 0; k < 4; ++k) { regs[k] = qr.vec_regs[k]; regs[4 + k] = qd.vec_regs[k]; }
-                    return ExprVal{regs[0], ValueType::F64, false, 0, -1, 0, {}, 0, regs, true};
-                }
-                if (name == "dq_from_rt") {
-                    const ExprVal q = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq_from_rt");
-                    const ExprVal t = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq_from_rt");
-                    if (q.vec_len != 4 || t.vec_len != 3) throw "l01q::Compiler: dq_from_rt(q, t) requires vec4 quat and vec3 translation";
-                    const uint16_t qx = q.vec_regs[0], qy = q.vec_regs[1], qz = q.vec_regs[2], qw = q.vec_regs[3];
-                    const uint16_t tx = t.vec_regs[0], ty = t.vec_regs[1], tz = t.vec_regs[2];
-                    const uint16_t h = emit_f64_imm(0.5);
-                    // dual = 0.5 * (t.x, t.y, t.z, 0) * q
-                    const uint16_t dx = emit_fop(Op::Mul, h, emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Mul, tx, qw), emit_fop(Op::Mul, ty, qz)), emit_fop(Op::Mul, tz, qy)));
-                    const uint16_t dy = emit_fop(Op::Mul, h, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, ty, qw), emit_fop(Op::Mul, tx, qz)), emit_fop(Op::Mul, tz, qx)));
-                    const uint16_t dz = emit_fop(Op::Mul, h, emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Mul, tz, qw), emit_fop(Op::Mul, tx, qy)), emit_fop(Op::Mul, ty, qx)));
-                    const uint16_t dw = emit_fop(Op::Mul, emit_f64_imm(-0.5), emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, tx, qx), emit_fop(Op::Mul, ty, qy)), emit_fop(Op::Mul, tz, qz)));
-                    std::array<uint16_t, 16> regs{};
-                    regs[0]=qx; regs[1]=qy; regs[2]=qz; regs[3]=qw;
-                    regs[4]=dx; regs[5]=dy; regs[6]=dz; regs[7]=dw;
-                    return ExprVal{regs[0], ValueType::F64, false, 0, -1, 0, {}, 0, regs, true};
-                }
-                if (name == "dq_mul") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq_mul");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq_mul");
-                    if (!a.is_dq || !b.is_dq) throw "l01q::Compiler: dq_mul(a, b) requires two dual quaternions";
-                    auto qm = [&](uint16_t ax, uint16_t ay, uint16_t az, uint16_t aw,
-                                  uint16_t bx, uint16_t by, uint16_t bz, uint16_t bw) -> std::array<uint16_t, 4> {
-                        const uint16_t rx = emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, aw, bx), emit_fop(Op::Mul, ax, bw)), emit_fop(Op::Mul, ay, bz)), emit_fop(Op::Mul, az, by));
-                        const uint16_t ry = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, aw, by), emit_fop(Op::Mul, ax, bz)), emit_fop(Op::Mul, ay, bw)), emit_fop(Op::Mul, az, bx));
-                        const uint16_t rz = emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Add, emit_fop(Op::Mul, aw, bz), emit_fop(Op::Mul, ax, by)), emit_fop(Op::Mul, ay, bx)), emit_fop(Op::Mul, az, bw));
-                        const uint16_t rw = emit_fop(Op::Sub, emit_fop(Op::Sub, emit_fop(Op::Sub, emit_fop(Op::Mul, aw, bw), emit_fop(Op::Mul, ax, bx)), emit_fop(Op::Mul, ay, by)), emit_fop(Op::Mul, az, bz));
-                        return {rx, ry, rz, rw};
-                    };
-                    const auto rr = qm(a.mat_regs[0], a.mat_regs[1], a.mat_regs[2], a.mat_regs[3],
-                                       b.mat_regs[0], b.mat_regs[1], b.mat_regs[2], b.mat_regs[3]);
-                    const auto d1 = qm(a.mat_regs[0], a.mat_regs[1], a.mat_regs[2], a.mat_regs[3],
-                                       b.mat_regs[4], b.mat_regs[5], b.mat_regs[6], b.mat_regs[7]);
-                    const auto d2 = qm(a.mat_regs[4], a.mat_regs[5], a.mat_regs[6], a.mat_regs[7],
-                                       b.mat_regs[0], b.mat_regs[1], b.mat_regs[2], b.mat_regs[3]);
-                    std::array<uint16_t, 16> regs{};
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[k] = rr[k];
-                        regs[4 + k] = emit_fop(Op::Add, d1[k], d2[k]);
-                    }
-                    return ExprVal{regs[0], ValueType::F64, false, 0, -1, 0, {}, 0, regs, true};
-                }
-                if (name == "dq_norm") {
-                    const ExprVal d = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq_norm");
-                    if (!d.is_dq) throw "l01q::Compiler: dq_norm(d) requires a dual quaternion";
-                    uint16_t len2 = emit_fop(Op::Mul, d.mat_regs[0], d.mat_regs[0]);
-                    for (uint8_t k = 1; k < 4; ++k) len2 = emit_fop(Op::Add, len2, emit_fop(Op::Mul, d.mat_regs[k], d.mat_regs[k]));
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, len2, emit_f64_imm(1e-30)));
-                    std::array<uint16_t, 16> regs{};
-                    uint16_t rd = 0;
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[k] = emit_fop(Op::Mul, d.mat_regs[k], inv);
-                        const uint16_t dk = emit_fop(Op::Mul, d.mat_regs[4 + k], inv);
-                        regs[4 + k] = dk;
-                        const uint16_t p = emit_fop(Op::Mul, regs[k], dk);
-                        rd = (k == 0) ? p : emit_fop(Op::Add, rd, p);
-                    }
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[4 + k] = emit_fop(Op::Sub, regs[4 + k], emit_fop(Op::Mul, regs[k], rd));
-                    }
-                    return ExprVal{regs[0], ValueType::F64, false, 0, -1, 0, {}, 0, regs, true};
-                }
-                if (name == "dq_transform") {
-                    const ExprVal d = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq_transform");
-                    const ExprVal p = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq_transform");
-                    if (!d.is_dq || p.vec_len != 3) throw "l01q::Compiler: dq_transform(dq, p) requires a dual quaternion and vec3";
-                    const uint16_t rx = d.mat_regs[0], ry = d.mat_regs[1], rz = d.mat_regs[2], rw = d.mat_regs[3];
-                    const uint16_t dx = d.mat_regs[4], dy = d.mat_regs[5], dz = d.mat_regs[6], dw = d.mat_regs[7];
-                    const uint16_t vx = p.vec_regs[0], vy = p.vec_regs[1], vz = p.vec_regs[2];
-                    const uint16_t two = emit_f64_imm(2.0);
-                    // rot_p = qrot(r, p)
-                    const uint16_t tx = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, ry, vz), emit_fop(Op::Mul, rz, vy)));
-                    const uint16_t ty = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, rz, vx), emit_fop(Op::Mul, rx, vz)));
-                    const uint16_t tz = emit_fop(Op::Mul, two, emit_fop(Op::Sub, emit_fop(Op::Mul, rx, vy), emit_fop(Op::Mul, ry, vx)));
-                    const uint16_t rpx = emit_fop(Op::Add, emit_fop(Op::Add, vx, emit_fop(Op::Mul, rw, tx)), emit_fop(Op::Sub, emit_fop(Op::Mul, ry, tz), emit_fop(Op::Mul, rz, ty)));
-                    const uint16_t rpy = emit_fop(Op::Add, emit_fop(Op::Add, vy, emit_fop(Op::Mul, rw, ty)), emit_fop(Op::Sub, emit_fop(Op::Mul, rz, tx), emit_fop(Op::Mul, rx, tz)));
-                    const uint16_t rpz = emit_fop(Op::Add, emit_fop(Op::Add, vz, emit_fop(Op::Mul, rw, tz)), emit_fop(Op::Sub, emit_fop(Op::Mul, rx, ty), emit_fop(Op::Mul, ry, tx)));
-                    // trans = 2 * (rw*d.xyz - dw*r.xyz + cross(r.xyz, d.xyz))
-                    const uint16_t crx = emit_fop(Op::Sub, emit_fop(Op::Mul, ry, dz), emit_fop(Op::Mul, rz, dy));
-                    const uint16_t cry = emit_fop(Op::Sub, emit_fop(Op::Mul, rz, dx), emit_fop(Op::Mul, rx, dz));
-                    const uint16_t crz = emit_fop(Op::Sub, emit_fop(Op::Mul, rx, dy), emit_fop(Op::Mul, ry, dx));
-                    const uint16_t tr_x = emit_fop(Op::Mul, two, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, rw, dx), emit_fop(Op::Mul, dw, rx)), crx));
-                    const uint16_t tr_y = emit_fop(Op::Mul, two, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, rw, dy), emit_fop(Op::Mul, dw, ry)), cry));
-                    const uint16_t tr_z = emit_fop(Op::Mul, two, emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, rw, dz), emit_fop(Op::Mul, dw, rz)), crz));
-                    const uint16_t ox = emit_fop(Op::Add, rpx, tr_x);
-                    const uint16_t oy = emit_fop(Op::Add, rpy, tr_y);
-                    const uint16_t oz = emit_fop(Op::Add, rpz, tr_z);
-                    return ExprVal{ox, ValueType::F64, false, 0, -1, 3, {ox, oy, oz, 0}};
-                }
-                if (name == "dq_blend") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq_blend");
-                    const ExprVal b = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in dq_blend");
-                    const ExprVal t = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after dq_blend");
-                    if (!a.is_dq || !b.is_dq) throw "l01q::Compiler: dq_blend(a, b, t) requires two dual quaternions";
-                    uint16_t dp = emit_fop(Op::Mul, a.mat_regs[0], b.mat_regs[0]);
-                    for (uint8_t k = 1; k < 4; ++k) dp = emit_fop(Op::Add, dp, emit_fop(Op::Mul, a.mat_regs[k], b.mat_regs[k]));
-                    const uint16_t neg = alloc_reg(); emit(Inst{Op::Lt, ValueType::F64, neg, dp, emit_f64_imm(0.0), 0, 0, {}});
-                    const uint16_t sgn = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, sgn, neg, emit_f64_imm(-1.0), emit_f64_imm(1.0), 0, {}});
-                    ++ir.selects_emitted;
-                    const uint16_t omt = emit_fop(Op::Sub, emit_f64_imm(1.0), t.reg);
-                    const uint16_t ts = emit_fop(Op::Mul, t.reg, sgn);
-                    std::array<uint16_t, 16> regs{};
-                    uint16_t len2 = 0;
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[k]     = emit_fop(Op::Add, emit_fop(Op::Mul, a.mat_regs[k],     omt), emit_fop(Op::Mul, b.mat_regs[k],     ts));
-                        regs[4 + k] = emit_fop(Op::Add, emit_fop(Op::Mul, a.mat_regs[4 + k], omt), emit_fop(Op::Mul, b.mat_regs[4 + k], ts));
-                        const uint16_t p = emit_fop(Op::Mul, regs[k], regs[k]);
-                        len2 = (k == 0) ? p : emit_fop(Op::Add, len2, p);
-                    }
-                    const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, len2, emit_f64_imm(1e-30)));
-                    uint16_t rd = 0;
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[k]     = emit_fop(Op::Mul, regs[k], inv);
-                        regs[4 + k] = emit_fop(Op::Mul, regs[4 + k], inv);
-                        const uint16_t p = emit_fop(Op::Mul, regs[k], regs[4 + k]);
-                        rd = (k == 0) ? p : emit_fop(Op::Add, rd, p);
-                    }
-                    for (uint8_t k = 0; k < 4; ++k) {
-                        regs[4 + k] = emit_fop(Op::Sub, regs[4 + k], emit_fop(Op::Mul, regs[k], rd));
-                    }
-                    return ExprVal{regs[0], ValueType::F64, false, 0, -1, 0, {}, 0, regs, true};
-                }
-                // Fixed-size Matrices (mat2, mat3, mat4 — row-major compile-time register arrays)
-                if (name == "mat2" || name == "mat3" || name == "mat4") {
-                    const uint8_t dim = (name == "mat2") ? 2 : ((name == "mat3") ? 3 : 4);
-                    std::array<uint16_t, 16> mregs{};
-                    const ExprVal first = parse_expr();
-                    if (first.vec_len == dim) {
-                        // Constructed from `dim` row vectors
-                        for (uint8_t c = 0; c < dim; ++c) mregs[c] = first.vec_regs[c];
-                        for (uint8_t r = 1; r < dim; ++r) {
-                            expect(TokKind::Comma, "l01q::Compiler: expected ',' between matrix row vectors");
-                            const ExprVal rv = parse_expr();
-                            if (rv.vec_len != dim) throw "l01q::Compiler: matrix row vector dimension mismatch";
-                            for (uint8_t c = 0; c < dim; ++c) mregs[r * dim + c] = rv.vec_regs[c];
-                        }
-                    } else {
-                        // Constructed from dim*dim scalars in row-major order
-                        mregs[0] = first.reg;
-                        for (uint8_t i = 1; i < dim * dim; ++i) {
-                            expect(TokKind::Comma, "l01q::Compiler: expected ',' between matrix elements");
-                            mregs[i] = parse_expr().reg;
-                        }
-                    }
-                    expect(TokKind::RParen, "l01q::Compiler: expected ')' after matrix constructor");
-                    return ExprVal{mregs[0], ValueType::F64, false, 0, -1, 0, {}, dim, mregs};
-                }
-                if (name == "rot2") {
-                    const ExprVal a = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after rot2");
-                    const uint16_t c = emit_fop(Op::FastCos, a.reg);
-                    const uint16_t s = emit_fop(Op::FastSin, a.reg);
-                    const uint16_t ns = emit_fop(Op::Neg, s);
-                    std::array<uint16_t, 16> m{}; m[0] = c; m[1] = ns; m[2] = s; m[3] = c;
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 2, m};
-                }
-                if (name == "rot_x" || name == "rot_y" || name == "rot_z") {
-                    const ExprVal a = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after rot_x/y/z");
-                    const uint16_t c = emit_fop(Op::FastCos, a.reg);
-                    const uint16_t s = emit_fop(Op::FastSin, a.reg);
-                    const uint16_t ns = emit_fop(Op::Neg, s);
-                    const uint16_t z = emit_f64_imm(0.0);
-                    const uint16_t o = emit_f64_imm(1.0);
-                    std::array<uint16_t, 16> m{};
-                    if (name == "rot_x") { m[0]=o; m[1]=z; m[2]=z;  m[3]=z; m[4]=c; m[5]=ns; m[6]=z;  m[7]=s; m[8]=c; }
-                    if (name == "rot_y") { m[0]=c; m[1]=z; m[2]=s;  m[3]=z; m[4]=o; m[5]=z;  m[6]=ns; m[7]=z; m[8]=c; }
-                    if (name == "rot_z") { m[0]=c; m[1]=ns;m[2]=z;  m[3]=s; m[4]=c; m[5]=z;  m[6]=z;  m[7]=z; m[8]=o; }
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 3, m};
-                }
-                if (name == "translate") {
-                    const ExprVal a = parse_expr();
-                    uint16_t tx = 0, ty = 0, tz = 0;
-                    if (a.vec_len == 3) {
-                        tx = a.vec_regs[0]; ty = a.vec_regs[1]; tz = a.vec_regs[2];
-                    } else {
-                        tx = a.reg;
-                        expect(TokKind::Comma, "l01q::Compiler: expected ',' in translate");
-                        ty = parse_expr().reg;
-                        expect(TokKind::Comma, "l01q::Compiler: expected ',' in translate");
-                        tz = parse_expr().reg;
-                    }
-                    expect(TokKind::RParen, "l01q::Compiler: expected ')' after translate");
-                    const uint16_t z = emit_f64_imm(0.0), o = emit_f64_imm(1.0);
-                    std::array<uint16_t, 16> m{o,z,z,tx, z,o,z,ty, z,z,o,tz, z,z,z,o};
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "scale") {
-                    const ExprVal a = parse_expr();
-                    const uint16_t z = emit_f64_imm(0.0), o = emit_f64_imm(1.0);
-                    if (cur.kind == TokKind::RParen) {
-                        advance();
-                        if (a.vec_len == 2) {
-                            std::array<uint16_t, 16> m{}; m[0]=a.vec_regs[0]; m[1]=z; m[2]=z; m[3]=a.vec_regs[1];
-                            return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 2, m};
-                        }
-                        if (a.vec_len == 3) {
-                            std::array<uint16_t, 16> m{a.vec_regs[0],z,z,z, z,a.vec_regs[1],z,z, z,z,a.vec_regs[2],z, z,z,z,o};
-                            return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                        }
-                        std::array<uint16_t, 16> m{a.reg,z,z,z, z,a.reg,z,z, z,z,a.reg,z, z,z,z,o};
-                        return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                    }
-                    expect(TokKind::Comma, "l01q::Compiler: expected ',' in scale");
-                    const ExprVal b = parse_expr();
-                    if (cur.kind == TokKind::RParen) {
-                        advance();
-                        std::array<uint16_t, 16> m{}; m[0]=a.reg; m[1]=z; m[2]=z; m[3]=b.reg;
-                        return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 2, m};
-                    }
-                    expect(TokKind::Comma, "l01q::Compiler: expected ',' in scale");
-                    const ExprVal c = parse_expr();
-                    expect(TokKind::RParen, "l01q::Compiler: expected ')' after scale");
-                    std::array<uint16_t, 16> m{a.reg,z,z,z, z,b.reg,z,z, z,z,c.reg,z, z,z,z,o};
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "shear2") {
-                    const ExprVal sx = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear2");
-                    const ExprVal sy = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after shear2");
-                    const uint16_t o = emit_f64_imm(1.0);
-                    std::array<uint16_t, 16> m{}; m[0]=o; m[1]=sx.reg; m[2]=sy.reg; m[3]=o;
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 2, m};
-                }
-                if (name == "shear3") {
-                    const ExprVal xy = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear3");
-                    const ExprVal xz = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear3");
-                    const ExprVal yx = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear3");
-                    const ExprVal yz = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear3");
-                    const ExprVal zx = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in shear3");
-                    const ExprVal zy = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after shear3");
-                    const uint16_t o = emit_f64_imm(1.0);
-                    std::array<uint16_t, 16> m{};
-                    m[0]=o; m[1]=xy.reg; m[2]=xz.reg;
-                    m[3]=yx.reg; m[4]=o; m[5]=yz.reg;
-                    m[6]=zx.reg; m[7]=zy.reg; m[8]=o;
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 3, m};
-                }
-                if (name == "trs") {
-                    const ExprVal t = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in trs");
-                    const ExprVal q = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in trs");
-                    const ExprVal s = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after trs");
-                    if (t.vec_len != 3 || q.vec_len != 4 || s.vec_len != 3) throw "l01q::Compiler: trs(t, q, s) requires vec3 t, vec4 q, vec3 s";
-                    const uint16_t x = q.vec_regs[0], y = q.vec_regs[1], z = q.vec_regs[2], w = q.vec_regs[3];
-                    const uint16_t two = emit_f64_imm(2.0), one = emit_f64_imm(1.0), z0 = emit_f64_imm(0.0);
-                    const uint16_t x2 = emit_fop(Op::Mul, two, x), y2 = emit_fop(Op::Mul, two, y), z2 = emit_fop(Op::Mul, two, z);
-                    const uint16_t xx = emit_fop(Op::Mul, x, x2), yy = emit_fop(Op::Mul, y, y2), zz = emit_fop(Op::Mul, z, z2);
-                    const uint16_t xy = emit_fop(Op::Mul, x, y2), xz = emit_fop(Op::Mul, x, z2), yz = emit_fop(Op::Mul, y, z2);
-                    const uint16_t wx = emit_fop(Op::Mul, w, x2), wy = emit_fop(Op::Mul, w, y2), wz = emit_fop(Op::Mul, w, z2);
-                    const uint16_t sx = s.vec_regs[0], sy = s.vec_regs[1], sz = s.vec_regs[2];
-                    std::array<uint16_t, 16> m{};
-                    m[0]  = emit_fop(Op::Mul, emit_fop(Op::Sub, one, emit_fop(Op::Add, yy, zz)), sx);
-                    m[1]  = emit_fop(Op::Mul, emit_fop(Op::Sub, xy, wz), sy);
-                    m[2]  = emit_fop(Op::Mul, emit_fop(Op::Add, xz, wy), sz);
-                    m[3]  = t.vec_regs[0];
-                    m[4]  = emit_fop(Op::Mul, emit_fop(Op::Add, xy, wz), sx);
-                    m[5]  = emit_fop(Op::Mul, emit_fop(Op::Sub, one, emit_fop(Op::Add, xx, zz)), sy);
-                    m[6]  = emit_fop(Op::Mul, emit_fop(Op::Sub, yz, wx), sz);
-                    m[7]  = t.vec_regs[1];
-                    m[8]  = emit_fop(Op::Mul, emit_fop(Op::Sub, xz, wy), sx);
-                    m[9]  = emit_fop(Op::Mul, emit_fop(Op::Add, yz, wx), sy);
-                    m[10] = emit_fop(Op::Mul, emit_fop(Op::Sub, one, emit_fop(Op::Add, xx, yy)), sz);
-                    m[11] = t.vec_regs[2];
-                    m[12] = z0; m[13] = z0; m[14] = z0; m[15] = one;
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "look_at") {
-                    const ExprVal eye = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in look_at");
-                    const ExprVal tgt = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in look_at");
-                    const ExprVal up  = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after look_at");
-                    if (eye.vec_len != 3 || tgt.vec_len != 3 || up.vec_len != 3) throw "l01q::Compiler: look_at(eye, target, up) requires three vec3 operands";
-                    auto norm3 = [&](uint16_t vx, uint16_t vy, uint16_t vz) -> std::array<uint16_t, 3> {
-                        const uint16_t l2 = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, vx, vx), emit_fop(Op::Mul, vy, vy)), emit_fop(Op::Mul, vz, vz));
-                        const uint16_t inv = emit_fop(Op::FastRsqrt, emit_fop(Op::Max, l2, emit_f64_imm(1e-30)));
-                        return {emit_fop(Op::Mul, vx, inv), emit_fop(Op::Mul, vy, inv), emit_fop(Op::Mul, vz, inv)};
-                    };
-                    auto cross3 = [&](const std::array<uint16_t, 3>& a, const std::array<uint16_t, 3>& b) -> std::array<uint16_t, 3> {
-                        return {
-                            emit_fop(Op::Sub, emit_fop(Op::Mul, a[1], b[2]), emit_fop(Op::Mul, a[2], b[1])),
-                            emit_fop(Op::Sub, emit_fop(Op::Mul, a[2], b[0]), emit_fop(Op::Mul, a[0], b[2])),
-                            emit_fop(Op::Sub, emit_fop(Op::Mul, a[0], b[1]), emit_fop(Op::Mul, a[1], b[0]))
-                        };
-                    };
-                    auto dot3 = [&](const std::array<uint16_t, 3>& a, const std::array<uint16_t, 3>& b) -> uint16_t {
-                        return emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, a[0], b[0]), emit_fop(Op::Mul, a[1], b[1])), emit_fop(Op::Mul, a[2], b[2]));
-                    };
-                    const auto f = norm3(emit_fop(Op::Sub, tgt.vec_regs[0], eye.vec_regs[0]),
-                                         emit_fop(Op::Sub, tgt.vec_regs[1], eye.vec_regs[1]),
-                                         emit_fop(Op::Sub, tgt.vec_regs[2], eye.vec_regs[2]));
-                    const auto sr = cross3(f, {up.vec_regs[0], up.vec_regs[1], up.vec_regs[2]});
-                    const auto s  = norm3(sr[0], sr[1], sr[2]);
-                    const auto u  = cross3(s, f);
-                    const std::array<uint16_t, 3> ev{eye.vec_regs[0], eye.vec_regs[1], eye.vec_regs[2]};
-                    const uint16_t z0 = emit_f64_imm(0.0), one = emit_f64_imm(1.0);
-                    std::array<uint16_t, 16> m{
-                        s[0], s[1], s[2], emit_fop(Op::Neg, dot3(s, ev)),
-                        u[0], u[1], u[2], emit_fop(Op::Neg, dot3(u, ev)),
-                        emit_fop(Op::Neg, f[0]), emit_fop(Op::Neg, f[1]), emit_fop(Op::Neg, f[2]), dot3(f, ev),
-                        z0, z0, z0, one
-                    };
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "perspective") {
-                    const ExprVal fov = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in perspective");
-                    const ExprVal asp = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in perspective");
-                    const ExprVal nr  = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in perspective");
-                    const ExprVal fr  = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after perspective");
-                    const uint16_t half = emit_fop(Op::Mul, fov.reg, emit_f64_imm(0.5));
-                    const uint16_t f = emit_fop(Op::FDiv, emit_fop(Op::FastCos, half), emit_fop(Op::FastSin, half));
-                    const uint16_t nf = emit_fop(Op::FDiv, emit_f64_imm(1.0), emit_fop(Op::Sub, nr.reg, fr.reg));
-                    const uint16_t z0 = emit_f64_imm(0.0);
-                    std::array<uint16_t, 16> m{
-                        emit_fop(Op::FDiv, f, asp.reg), z0, z0, z0,
-                        z0, f, z0, z0,
-                        z0, z0, emit_fop(Op::Mul, emit_fop(Op::Add, fr.reg, nr.reg), nf), emit_fop(Op::Mul, emit_fop(Op::Mul, emit_f64_imm(2.0), emit_fop(Op::Mul, fr.reg, nr.reg)), nf),
-                        z0, z0, emit_f64_imm(-1.0), z0
-                    };
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "ortho") {
-                    const ExprVal l = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in ortho");
-                    const ExprVal r = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in ortho");
-                    const ExprVal b = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in ortho");
-                    const ExprVal t = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in ortho");
-                    const ExprVal n = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in ortho");
-                    const ExprVal f = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after ortho");
-                    const uint16_t one = emit_f64_imm(1.0), two = emit_f64_imm(2.0), z0 = emit_f64_imm(0.0);
-                    const uint16_t rl = emit_fop(Op::FDiv, one, emit_fop(Op::Sub, r.reg, l.reg));
-                    const uint16_t tb = emit_fop(Op::FDiv, one, emit_fop(Op::Sub, t.reg, b.reg));
-                    const uint16_t fn = emit_fop(Op::FDiv, one, emit_fop(Op::Sub, f.reg, n.reg));
-                    std::array<uint16_t, 16> m{
-                        emit_fop(Op::Mul, two, rl), z0, z0, emit_fop(Op::Neg, emit_fop(Op::Mul, emit_fop(Op::Add, r.reg, l.reg), rl)),
-                        z0, emit_fop(Op::Mul, two, tb), z0, emit_fop(Op::Neg, emit_fop(Op::Mul, emit_fop(Op::Add, t.reg, b.reg), tb)),
-                        z0, z0, emit_fop(Op::Neg, emit_fop(Op::Mul, two, fn)), emit_fop(Op::Neg, emit_fop(Op::Mul, emit_fop(Op::Add, f.reg, n.reg), fn)),
-                        z0, z0, z0, one
-                    };
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, 4, m};
-                }
-                if (name == "outer") {
-                    const ExprVal a = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in outer");
-                    const ExprVal b = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after outer");
-                    if (a.vec_len == 0 || a.vec_len != b.vec_len) throw "l01q::Compiler: outer() requires two matching vec operands";
-                    const uint8_t d = a.vec_len;
-                    std::array<uint16_t, 16> m{};
-                    for (uint8_t r = 0; r < d; ++r)
-                        for (uint8_t c = 0; c < d; ++c)
-                            m[r * d + c] = emit_fop(Op::Mul, a.vec_regs[r], b.vec_regs[c]);
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, d, m};
-                }
-                if (name == "transpose") {
-                    const ExprVal M = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after transpose");
-                    if (M.mat_dim == 0) throw "l01q::Compiler: transpose() requires a mat2, mat3, or mat4 operand";
-                    const uint8_t d = M.mat_dim;
-                    std::array<uint16_t, 16> m{};
-                    for (uint8_t r = 0; r < d; ++r)
-                        for (uint8_t c = 0; c < d; ++c)
-                            m[r * d + c] = M.mat_regs[c * d + r]; // 0 instructions emitted!
-                    return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, d, m};
-                }
-                if (name == "trace") {
-                    const ExprVal M = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after trace");
-                    if (M.mat_dim == 0) throw "l01q::Compiler: trace() requires a mat2, mat3, or mat4 operand";
-                    uint16_t acc = M.mat_regs[0];
-                    for (uint8_t i = 1; i < M.mat_dim; ++i) acc = emit_fop(Op::Add, acc, M.mat_regs[i * M.mat_dim + i]);
-                    return ExprVal{acc, ValueType::F64, false, 0};
-                }
-                if (name == "mul") {
-                    const ExprVal A = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in mul");
-                    const ExprVal B = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after mul");
-                    if (A.mat_dim > 0 && B.vec_len == A.mat_dim) {
-                        // Matrix * Vector
-                        const uint8_t d = A.mat_dim;
-                        std::array<uint16_t, 4> out_r{};
-                        for (uint8_t r = 0; r < d; ++r) {
-                            uint16_t acc = emit_fop(Op::Mul, A.mat_regs[r * d + 0], B.vec_regs[0]);
-                            for (uint8_t k = 1; k < d; ++k) acc = emit_fop(Op::Add, acc, emit_fop(Op::Mul, A.mat_regs[r * d + k], B.vec_regs[k]));
-                            out_r[r] = acc;
-                        }
-                        return ExprVal{out_r[0], ValueType::F64, false, 0, -1, d, out_r};
-                    }
-                    if (A.mat_dim > 0 && B.mat_dim == A.mat_dim) {
-                        // Matrix * Matrix
-                        const uint8_t d = A.mat_dim;
-                        std::array<uint16_t, 16> m{};
-                        for (uint8_t r = 0; r < d; ++r) {
-                            for (uint8_t c = 0; c < d; ++c) {
-                                uint16_t acc = emit_fop(Op::Mul, A.mat_regs[r * d + 0], B.mat_regs[0 * d + c]);
-                                for (uint8_t k = 1; k < d; ++k) acc = emit_fop(Op::Add, acc, emit_fop(Op::Mul, A.mat_regs[r * d + k], B.mat_regs[k * d + c]));
-                                m[r * d + c] = acc;
-                            }
-                        }
-                        return ExprVal{m[0], ValueType::F64, false, 0, -1, 0, {}, d, m};
-                    }
-                    throw "l01q::Compiler: mul(A, B) requires (matN, vecN) or (matN, matN)";
-                }
-                if (name == "det") {
-                    const ExprVal M = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after det");
-                    const auto& m = M.mat_regs;
-                    auto det2 = [&](uint16_t a, uint16_t b, uint16_t c, uint16_t d) -> uint16_t {
-                        return emit_fop(Op::Sub, emit_fop(Op::Mul, a, d), emit_fop(Op::Mul, b, c));
-                    };
-                    if (M.mat_dim == 2) {
-                        return ExprVal{det2(m[0], m[1], m[2], m[3]), ValueType::F64, false, 0};
-                    }
-                    if (M.mat_dim == 3) {
-                        const uint16_t c0 = emit_fop(Op::Mul, m[0], det2(m[4], m[5], m[7], m[8]));
-                        const uint16_t c1 = emit_fop(Op::Mul, m[1], det2(m[3], m[5], m[6], m[8]));
-                        const uint16_t c2 = emit_fop(Op::Mul, m[2], det2(m[3], m[4], m[6], m[7]));
-                        return ExprVal{emit_fop(Op::Add, emit_fop(Op::Sub, c0, c1), c2), ValueType::F64, false, 0};
-                    }
-                    if (M.mat_dim == 4) {
-                        // 2x2 sub-determinant Laplace expansion (rows 0-1 and rows 2-3)
-                        const uint16_t s0 = det2(m[0], m[1], m[4], m[5]);
-                        const uint16_t s1 = det2(m[0], m[2], m[4], m[6]);
-                        const uint16_t s2 = det2(m[0], m[3], m[4], m[7]);
-                        const uint16_t s3 = det2(m[1], m[2], m[5], m[6]);
-                        const uint16_t s4 = det2(m[1], m[3], m[5], m[7]);
-                        const uint16_t s5 = det2(m[2], m[3], m[6], m[7]);
-                        const uint16_t c5 = det2(m[10], m[11], m[14], m[15]);
-                        const uint16_t c4 = det2(m[9],  m[11], m[13], m[15]);
-                        const uint16_t c3 = det2(m[9],  m[10], m[13], m[14]);
-                        const uint16_t c2 = det2(m[8],  m[11], m[12], m[15]);
-                        const uint16_t c1 = det2(m[8],  m[10], m[12], m[14]);
-                        const uint16_t c0 = det2(m[8],  m[9],  m[12], m[13]);
-                        uint16_t res = emit_fop(Op::Sub, emit_fop(Op::Mul, s0, c5), emit_fop(Op::Mul, s1, c4));
-                        res = emit_fop(Op::Add, res, emit_fop(Op::Mul, s2, c3));
-                        res = emit_fop(Op::Add, res, emit_fop(Op::Mul, s3, c2));
-                        res = emit_fop(Op::Sub, res, emit_fop(Op::Mul, s4, c1));
-                        res = emit_fop(Op::Add, res, emit_fop(Op::Mul, s5, c0));
-                        return ExprVal{res, ValueType::F64, false, 0};
-                    }
-                    throw "l01q::Compiler: det() requires a mat2, mat3, or mat4 operand";
-                }
-                if (name == "inverse") {
-                    const ExprVal M = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after inverse");
-                    const auto& m = M.mat_regs;
-                    auto det2 = [&](uint16_t a, uint16_t b, uint16_t c, uint16_t d) -> uint16_t {
-                        return emit_fop(Op::Sub, emit_fop(Op::Mul, a, d), emit_fop(Op::Mul, b, c));
-                    };
-                    auto safe_inv = [&](uint16_t d_val) -> uint16_t {
-                        const uint16_t ok = alloc_reg(); emit(Inst{Op::Gt, ValueType::F64, ok, emit_fop(Op::Abs, d_val), emit_f64_imm(1e-30), 0, 0, {}});
-                        const uint16_t safe_d = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, safe_d, ok, d_val, emit_f64_imm(1.0), 0, {}});
-                        const uint16_t inv_d = alloc_reg(); emit(Inst{Op::Select, ValueType::F64, inv_d, ok, emit_fop(Op::FDiv, emit_f64_imm(1.0), safe_d), emit_f64_imm(0.0), 0, {}});
-                        ir.selects_emitted += 2;
-                        return inv_d;
-                    };
-                    if (M.mat_dim == 2) {
-                        const uint16_t inv_d = safe_inv(det2(m[0], m[1], m[2], m[3]));
-                        std::array<uint16_t, 16> o{};
-                        o[0] = emit_fop(Op::Mul, m[3], inv_d);
-                        o[1] = emit_fop(Op::Mul, emit_fop(Op::Neg, m[1]), inv_d);
-                        o[2] = emit_fop(Op::Mul, emit_fop(Op::Neg, m[2]), inv_d);
-                        o[3] = emit_fop(Op::Mul, m[0], inv_d);
-                        return ExprVal{o[0], ValueType::F64, false, 0, -1, 0, {}, 2, o};
-                    }
-                    if (M.mat_dim == 3) {
-                        const uint16_t a00 = det2(m[4], m[5], m[7], m[8]);
-                        const uint16_t a01 = det2(m[2], m[1], m[8], m[7]);
-                        const uint16_t a02 = det2(m[1], m[2], m[4], m[5]);
-                        const uint16_t a10 = det2(m[5], m[3], m[8], m[6]);
-                        const uint16_t a11 = det2(m[0], m[2], m[6], m[8]);
-                        const uint16_t a12 = det2(m[2], m[0], m[5], m[3]);
-                        const uint16_t a20 = det2(m[3], m[4], m[6], m[7]);
-                        const uint16_t a21 = det2(m[1], m[0], m[7], m[6]);
-                        const uint16_t a22 = det2(m[0], m[1], m[3], m[4]);
-                        const uint16_t d3  = emit_fop(Op::Add, emit_fop(Op::Add, emit_fop(Op::Mul, m[0], a00), emit_fop(Op::Mul, m[1], a10)), emit_fop(Op::Mul, m[2], a20));
-                        const uint16_t inv_d = safe_inv(d3);
-                        std::array<uint16_t, 16> o{};
-                        o[0] = emit_fop(Op::Mul, a00, inv_d); o[1] = emit_fop(Op::Mul, a01, inv_d); o[2] = emit_fop(Op::Mul, a02, inv_d);
-                        o[3] = emit_fop(Op::Mul, a10, inv_d); o[4] = emit_fop(Op::Mul, a11, inv_d); o[5] = emit_fop(Op::Mul, a12, inv_d);
-                        o[6] = emit_fop(Op::Mul, a20, inv_d); o[7] = emit_fop(Op::Mul, a21, inv_d); o[8] = emit_fop(Op::Mul, a22, inv_d);
-                        return ExprVal{o[0], ValueType::F64, false, 0, -1, 0, {}, 3, o};
-                    }
-                    if (M.mat_dim == 4) {
-                        const uint16_t s0 = det2(m[0], m[1], m[4], m[5]);
-                        const uint16_t s1 = det2(m[0], m[2], m[4], m[6]);
-                        const uint16_t s2 = det2(m[0], m[3], m[4], m[7]);
-                        const uint16_t s3 = det2(m[1], m[2], m[5], m[6]);
-                        const uint16_t s4 = det2(m[1], m[3], m[5], m[7]);
-                        const uint16_t s5 = det2(m[2], m[3], m[6], m[7]);
-                        const uint16_t c5 = det2(m[10], m[11], m[14], m[15]);
-                        const uint16_t c4 = det2(m[9],  m[11], m[13], m[15]);
-                        const uint16_t c3 = det2(m[9],  m[10], m[13], m[14]);
-                        const uint16_t c2 = det2(m[8],  m[11], m[12], m[15]);
-                        const uint16_t c1 = det2(m[8],  m[10], m[12], m[14]);
-                        const uint16_t c0 = det2(m[8],  m[9],  m[12], m[13]);
-                        uint16_t d4 = emit_fop(Op::Sub, emit_fop(Op::Mul, s0, c5), emit_fop(Op::Mul, s1, c4));
-                        d4 = emit_fop(Op::Add, d4, emit_fop(Op::Mul, s2, c3));
-                        d4 = emit_fop(Op::Add, d4, emit_fop(Op::Mul, s3, c2));
-                        d4 = emit_fop(Op::Sub, d4, emit_fop(Op::Mul, s4, c1));
-                        d4 = emit_fop(Op::Add, d4, emit_fop(Op::Mul, s5, c0));
-                        const uint16_t inv_d = safe_inv(d4);
-                        auto adj = [&](uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t x3, uint16_t y3, bool neg_all) -> uint16_t {
-                            uint16_t v = emit_fop(Op::Add, emit_fop(Op::Sub, emit_fop(Op::Mul, x1, y1), emit_fop(Op::Mul, x2, y2)), emit_fop(Op::Mul, x3, y3));
-                            if (neg_all) v = emit_fop(Op::Neg, v);
-                            return emit_fop(Op::Mul, v, inv_d);
-                        };
-                        std::array<uint16_t, 16> o{};
-                        o[0]  = adj(m[5],  c5, m[6],  c4, m[7],  c3, false);
-                        o[1]  = adj(m[1],  c5, m[2],  c4, m[3],  c3, true);
-                        o[2]  = adj(m[13], s5, m[14], s4, m[15], s3, false);
-                        o[3]  = adj(m[9],  s5, m[10], s4, m[11], s3, true);
-                        o[4]  = adj(m[4],  c5, m[6],  c2, m[7],  c1, true);
-                        o[5]  = adj(m[0],  c5, m[2],  c2, m[3],  c1, false);
-                        o[6]  = adj(m[12], s5, m[14], s2, m[15], s1, true);
-                        o[7]  = adj(m[8],  s5, m[10], s2, m[11], s1, false);
-                        o[8]  = adj(m[4],  c4, m[5],  c2, m[7],  c0, false);
-                        o[9]  = adj(m[0],  c4, m[1],  c2, m[3],  c0, true);
-                        o[10] = adj(m[12], s4, m[13], s2, m[15], s0, false);
-                        o[11] = adj(m[8],  s4, m[9],  s2, m[11], s0, true);
-                        o[12] = adj(m[4],  c3, m[5],  c1, m[6],  c0, true);
-                        o[13] = adj(m[0],  c3, m[1],  c1, m[2],  c0, false);
-                        o[14] = adj(m[12], s3, m[13], s1, m[14], s0, true);
-                        o[15] = adj(m[8],  s3, m[9],  s1, m[10], s0, false);
-                        return ExprVal{o[0], ValueType::F64, false, 0, -1, 0, {}, 4, o};
-                    }
-                    throw "l01q::Compiler: inverse() requires a mat2, mat3, or mat4 operand";
-                }
+#endif
                 if (name == "f64") {
                     const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after f64()");
                     const uint16_t dst = alloc_reg();
@@ -2218,61 +1414,18 @@ struct Compiler {
                 if (cur.kind != TokKind::Ident) throw "l01q::Compiler: expected field or method name after '.'";
                 const std::string_view member = cur.text;
                 advance();
-                if (v.vec_len > 0) {
-                    if (member == "x") return ExprVal{v.vec_regs[0], ValueType::F64, false, 0};
-                    if (member == "y") return ExprVal{v.vec_regs[1], ValueType::F64, false, 0};
-                    if (member == "z" && v.vec_len >= 3) return ExprVal{v.vec_regs[2], ValueType::F64, false, 0};
-                    if (member == "w" && v.vec_len >= 4) return ExprVal{v.vec_regs[3], ValueType::F64, false, 0};
-                    throw "l01q::Compiler: invalid vector component (expected .x, .y, .z, or .w)";
+#if L01Q_HAS_LINALG
+                {
+                    ExprVal ext_out{};
+                    if (try_parse_linalg_member(*this, v, member, ext_out)) return ext_out;
                 }
-                if (v.mat_dim > 0) {
-                    // Row vector access: M.r0 .. M.r3 (optionally chained with .x/.y/.z/.w)
-                    if (member.size() == 2 && member[0] == 'r' && member[1] >= '0' && member[1] < static_cast<char>('0' + v.mat_dim)) {
-                        const uint8_t row = static_cast<uint8_t>(member[1] - '0');
-                        std::array<uint16_t, 4> rr{};
-                        for (uint8_t c = 0; c < v.mat_dim; ++c) rr[c] = v.mat_regs[row * v.mat_dim + c];
-                        if (cur.kind == TokKind::Dot) {
-                            advance();
-                            if (cur.kind != TokKind::Ident) throw "l01q::Compiler: expected vector component after '.'";
-                            const std::string_view comp = cur.text;
-                            advance();
-                            if (comp == "x") return ExprVal{rr[0], ValueType::F64, false, 0};
-                            if (comp == "y") return ExprVal{rr[1], ValueType::F64, false, 0};
-                            if (comp == "z" && v.mat_dim >= 3) return ExprVal{rr[2], ValueType::F64, false, 0};
-                            if (comp == "w" && v.mat_dim >= 4) return ExprVal{rr[3], ValueType::F64, false, 0};
-                            throw "l01q::Compiler: invalid vector component (expected .x, .y, .z, or .w)";
-                        }
-                        return ExprVal{rr[0], ValueType::F64, false, 0, -1, v.mat_dim, rr};
-                    }
-                    // Element access: M.m00 .. M.m33
-                    if (member.size() == 3 && member[0] == 'm' &&
-                        member[1] >= '0' && member[1] < static_cast<char>('0' + v.mat_dim) &&
-                        member[2] >= '0' && member[2] < static_cast<char>('0' + v.mat_dim)) {
-                        const uint8_t row = static_cast<uint8_t>(member[1] - '0');
-                        const uint8_t col = static_cast<uint8_t>(member[2] - '0');
-                        return ExprVal{v.mat_regs[row * v.mat_dim + col], ValueType::F64, false, 0};
-                    }
-                    throw "l01q::Compiler: invalid matrix member (expected .r0..r3 or .m00..m33)";
+#endif
+#if L01Q_HAS_ANIM
+                {
+                    ExprVal ext_out{};
+                    if (try_parse_anim_member(*this, v, member, ext_out)) return ext_out;
                 }
-                if (v.is_dq) {
-                    if (member == "real" || member == "dual") {
-                        const std::size_t base = (member == "real") ? 0 : 4;
-                        std::array<uint16_t, 4> qr{v.mat_regs[base], v.mat_regs[base + 1], v.mat_regs[base + 2], v.mat_regs[base + 3]};
-                        if (cur.kind == TokKind::Dot) {
-                            advance();
-                            if (cur.kind != TokKind::Ident) throw "l01q::Compiler: expected vector component after '.'";
-                            const std::string_view comp = cur.text;
-                            advance();
-                            if (comp == "x") return ExprVal{qr[0], ValueType::F64, false, 0};
-                            if (comp == "y") return ExprVal{qr[1], ValueType::F64, false, 0};
-                            if (comp == "z") return ExprVal{qr[2], ValueType::F64, false, 0};
-                            if (comp == "w") return ExprVal{qr[3], ValueType::F64, false, 0};
-                            throw "l01q::Compiler: invalid quaternion component (expected .x, .y, .z, or .w)";
-                        }
-                        return ExprVal{qr[0], ValueType::F64, false, 0, -1, 4, qr};
-                    }
-                    throw "l01q::Compiler: invalid dual quaternion member (expected .real or .dual)";
-                }
+#endif
                 if (v.type == ValueType::Lut2D) {
                     if (ir.has_lut2d) throw "l01q::Compiler: at most one lut.eval per kernel";
                     if (member != "eval") throw "l01q::Compiler: expected lut.eval(u, v[, d])";
@@ -2329,7 +1482,11 @@ struct Compiler {
 #endif
             }
 
-            return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx, v.vec_len, v.vec_regs, v.mat_dim, v.mat_regs, v.is_dq};
+#if L01Q_HAS_LINALG
+            return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx, v.vec_len, v.mat_dim, v.is_dq, v.elem_regs};
+#else
+            return ExprVal{v.reg, v.type, v.is_const, v.const_val, v.bf_idx};
+#endif
         }
 
         throw "l01q::Compiler: unexpected token in expression";
