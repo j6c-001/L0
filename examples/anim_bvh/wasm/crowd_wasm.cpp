@@ -51,8 +51,9 @@ std::string g_json_buf;
 
 inline float terrain_height(float x, float z, float amp) noexcept {
     if (amp <= 1e-4f) return 0.0f;
-    return amp * (0.65f * std::sin(0.32f * x) * std::cos(0.32f * z)
-                + 0.35f * std::sin(0.55f * x + 0.42f * z));
+    // Steeper multi-frequency hills so left & right feet stand at visibly different heights
+    return amp * (0.60f * std::sin(0.95f * x + 0.35f) * std::cos(0.85f * z)
+                + 0.40f * std::sin(1.85f * x - 1.15f * z));
 }
 
 void ensure_init() {
@@ -136,12 +137,16 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         const float s2 = std::sin(2.0f * ph);
         const float wx = g_state.char_x[c];
         const float wz = g_state.char_z[c];
-        const float gy = terrain_height(wx, wz, terrain_amp);
+        // Keep hips at a smooth pelvis height slightly below peak ridges so feet must bend via IK to clear hills
+        const float gy_center = terrain_height(wx, wz, terrain_amp);
+        const float gy_l = terrain_height(wx - 0.14f, wz + 0.10f, terrain_amp);
+        const float gy_r = terrain_height(wx + 0.14f, wz + 0.10f, terrain_amp);
+        const float gy_hip = std::min(gy_center, 0.5f * (gy_l + gy_r));
 
         const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
 
         // Root (0): bobbing hips on terrain
-        write_local_bone(c, 0, 0.04f * cs, 0.08f * s, 0.04f * s, {wx, gy + 0.92f + 0.035f * s2, wz});
+        write_local_bone(c, 0, 0.04f * cs, 0.08f * s, 0.04f * s, {wx, gy_hip + 0.86f + 0.03f * s2, wz});
         // Spine/Chest/Head (1..6)
         write_local_bone(c, 1, 0.05f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[1]);
         write_local_bone(c, 2, 0.04f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[2]);
@@ -249,17 +254,18 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
                     g_state.r_jz[li] = rp[kRightIdx[j] * 3 + 2];
                 }
                 // Plant each character's feet independently onto the rolling terrain heightfield
+                // Stance foot snaps directly to terrain; swing foot lifts cleanly over hills
                 const float lx = rp[10 * 3 + 0], lz = rp[10 * 3 + 2];
-                const float ly_fk = rp[10 * 3 + 1];
                 const float l_ground = terrain_height(lx, lz, terrain_amp);
+                const float l_lift = std::max(0.0f, std::sin(t * 4.2f + g_state.char_phase[c])) * 0.22f;
                 g_state.l_tx[c] = lx; g_state.l_tz[c] = lz;
-                g_state.l_ty[c] = std::max(ly_fk, l_ground + 0.02f);
+                g_state.l_ty[c] = l_ground + 0.02f + l_lift;
 
                 const float rx = rp[15 * 3 + 0], rz = rp[15 * 3 + 2];
-                const float ry_fk = rp[15 * 3 + 1];
                 const float r_ground = terrain_height(rx, rz, terrain_amp);
+                const float r_lift = std::max(0.0f, -std::sin(t * 4.2f + g_state.char_phase[c])) * 0.22f;
                 g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
-                g_state.r_ty[c] = std::max(ry_fk, r_ground + 0.02f);
+                g_state.r_ty[c] = r_ground + 0.02f + r_lift;
             }
 
             const l01q::skel::Vec3SoA l_soa{g_state.l_jx.data(), g_state.l_jy.data(), g_state.l_jz.data(), kStride};

@@ -76,11 +76,12 @@
     <div id="hud" class="hud">
       <h3>128-Bone SIMD Crowd <span style="font-size:10px;color:var(--muted);font-weight:400">WASM SIMD128</span></h3>
       <div class="row"><label>Characters</label><input id="slChars" type="range" min="1" max="512" value="101"><span id="vChars" class="val">101</span></div>
-      <div class="row"><label>Terrain</label><input id="slTerr" type="range" min="0" max="100" value="45"><span id="vTerr" class="val">0.45</span></div>
-      <div class="row"><label>Speed</label><input id="slSpd" type="range" min="0" max="200" value="100"><span id="vSpd" class="val">1.0x</span></div>
+      <div class="row"><label>Terrain</label><input id="slTerr" type="range" min="0" max="120" value="65"><span id="vTerr" class="val">0.65</span></div>
+      <div class="row"><label>Speed</label><input id="slSpd" type="range" min="0" max="200" value="75"><span id="vSpd" class="val">0.8x</span></div>
       <div class="toggles">
         <button id="btnLod" class="on">Prefix-LOD: ON</button>
         <button id="btnIk" class="on">FABRIK IK: ON</button>
+        <button id="btnCam">Hero Close-Up</button>
       </div>
       <button id="btnBench" class="bench">Run 1,024 x 128-Bone Benchmark</button>
       <div id="benchOut" class="bench-out"></div>
@@ -94,6 +95,7 @@
         <span><i class="dot" style="background:#38bdf8"></i>LOD0 128b</span>
         <span><i class="dot" style="background:#fbbf24"></i>LOD1 68b</span>
         <span><i class="dot" style="background:#f472b6"></i>LOD2 31b</span>
+        <span><i class="dot" style="background:#34d399"></i>IK Feet</span>
       </div>
     </div>
     <div class="hint">Drag: Orbit &middot; Scroll/Pinch: Zoom &middot; Shift: Toggle HUD</div>
@@ -109,17 +111,23 @@ const slChars = document.getElementById('slChars'), vChars = document.getElement
 const slTerr  = document.getElementById('slTerr'),  vTerr  = document.getElementById('vTerr');
 const slSpd   = document.getElementById('slSpd'),   vSpd   = document.getElementById('vSpd');
 const btnLod  = document.getElementById('btnLod'),  btnIk  = document.getElementById('btnIk');
+const btnCam  = document.getElementById('btnCam');
 const btnHud  = document.getElementById('btnHud'),  btnBench = document.getElementById('btnBench');
 const benchOut = document.getElementById('benchOut'), fpsBadge = document.getElementById('fpsBadge');
 
-let useLod = 1, useIk = 1;
-let yaw = 0.65, pitch = 0.42, dist = 16.0;
+let useLod = 1, useIk = 1, heroView = 0;
+let yaw = 0.55, pitch = 0.28, dist = 6.2;
 let simT = 0;
 
 btnHud.onclick = () => hud.classList.toggle('hidden');
 window.addEventListener('keydown', e => { if (e.key === 'Shift') hud.classList.toggle('hidden'); });
 btnLod.onclick = () => { useLod ^= 1; btnLod.classList.toggle('on', !!useLod); btnLod.textContent = 'Prefix-LOD: ' + (useLod ? 'ON' : 'OFF'); };
 btnIk.onclick  = () => { useIk  ^= 1; btnIk.classList.toggle('on', !!useIk);  btnIk.textContent  = 'FABRIK IK: '  + (useIk  ? 'ON' : 'OFF'); };
+btnCam.onclick = () => {
+  heroView ^= 1;
+  if (heroView) { dist = 3.2; pitch = 0.18; yaw = 0.72; btnCam.textContent = 'Crowd View'; btnCam.classList.add('on'); }
+  else          { dist = 12.0; pitch = 0.36; yaw = 0.55; btnCam.textContent = 'Hero Close-Up'; btnCam.classList.remove('on'); }
+};
 slChars.oninput = () => vChars.textContent = slChars.value;
 slTerr.oninput  = () => vTerr.textContent  = (slTerr.value / 100).toFixed(2);
 slSpd.oninput   = () => vSpd.textContent   = (slSpd.value / 100).toFixed(1) + 'x';
@@ -158,7 +166,7 @@ resize();
 
 function terrainY(x, z, amp) {
   if (amp <= 1e-4) return 0;
-  return amp * (0.65 * Math.sin(0.32 * x) * Math.cos(0.32 * z) + 0.35 * Math.sin(0.55 * x + 0.42 * z));
+  return amp * (0.60 * Math.sin(0.95 * x + 0.35) * Math.cos(0.85 * z) + 0.40 * Math.sin(1.85 * x - 1.15 * z));
 }
 
 createCrowdAnimModule().then(M => {
@@ -210,11 +218,11 @@ createCrowdAnimModule().then(M => {
     ctx.fillStyle = '#0b0f17';
     ctx.fillRect(0, 0, W, H);
 
-    // Camera basis
-    const fx = -camX, fy = 1.0 - camY, fz = -camZ;
+    // Right-handed camera basis: right = normalize(cross(f, +Y)), up = cross(right, f)
+    const fx = -camX, fy = 0.85 - camY, fz = -camZ;
     const fl = Math.hypot(fx, fy, fz);
     const f0 = fx/fl, f1 = fy/fl, f2 = fz/fl;
-    const rx = f2, rz = -f0, rl = Math.hypot(rx, rz) || 1;
+    const rx = -f2, rz = f0, rl = Math.hypot(rx, rz) || 1;
     const r0 = rx/rl, r1 = 0, r2 = rz/rl;
     const u0 = r1*f2 - r2*f1, u1 = r2*f0 - r0*f2, u2 = r0*f1 - r1*f0;
     const focal = Math.min(W, H) * 0.95;
@@ -228,12 +236,12 @@ createCrowdAnimModule().then(M => {
       return [W * 0.5 + (cx / cz) * focal, H * 0.5 - (cy / cz) * focal, cz];
     }
 
-    // Terrain wireframe grid
-    ctx.strokeStyle = 'rgba(56,189,248,0.12)';
+    // Terrain wireframe grid (finer resolution near origin so hills under feet are crystal clear)
+    ctx.strokeStyle = 'rgba(56,189,248,0.18)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    const gRad = Math.min(28, 6 + Math.sqrt(nChars) * 1.15);
-    const step = 2.0;
+    const gRad = Math.min(24, 5 + Math.sqrt(nChars) * 1.05);
+    const step = dist < 8 ? 0.8 : 1.5;
     for (let g = -gRad; g <= gRad; g += step) {
       for (let s = -gRad; s < gRad; s += step) {
         const a = proj(g, terrainY(g, s, terr), s), b = proj(g, terrainY(g, s + step, terr), s + step);
@@ -253,7 +261,7 @@ createCrowdAnimModule().then(M => {
 
     for (let tier = 2; tier >= 0; --tier) {
       ctx.strokeStyle = colors[tier];
-      ctx.lineWidth = tier === 0 ? 1.7 : (tier === 1 ? 1.3 : 1.0);
+      ctx.lineWidth = tier === 0 ? 2.0 : (tier === 1 ? 1.4 : 1.0);
       ctx.beginPath();
       const maxB = lodCounts[tier];
       for (let c = 0; c < nChars; ++c) {
@@ -267,6 +275,46 @@ createCrowdAnimModule().then(M => {
         }
       }
       ctx.stroke();
+    }
+
+    // Highlight IK leg chains & ground contact discs so FABRIK ON vs OFF is unmistakable
+    const ikVis = Math.min(nChars, useLod ? 96 : nChars);
+    ctx.strokeStyle = useIk ? '#34d399' : '#f87171';
+    ctx.lineWidth = dist < 8 ? 3.0 : 2.0;
+    ctx.beginPath();
+    const legPairs = [[7,8],[8,9],[9,10],[12,13],[13,14],[14,15]];
+    for (let c = 0; c < ikVis; ++c) {
+      const base = posOff + c * 128 * 3;
+      for (let k = 0; k < legPairs.length; ++k) {
+        const a = legPairs[k][0], b = legPairs[k][1];
+        const p1 = proj(heapF[base + a*3], heapF[base + a*3 + 1], heapF[base + a*3 + 2]);
+        const p2 = proj(heapF[base + b*3], heapF[base + b*3 + 1], heapF[base + b*3 + 2]);
+        if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
+      }
+    }
+    ctx.stroke();
+
+    // Foot ground-contact markers (green = on/above terrain, red = clipping below terrain!)
+    const footBones = [10, 15];
+    for (let c = 0; c < Math.min(nChars, 48); ++c) {
+      const base = posOff + c * 128 * 3;
+      for (let f = 0; f < 2; ++f) {
+        const fb = footBones[f];
+        const fxw = heapF[base + fb*3], fyw = heapF[base + fb*3 + 1], fzw = heapF[base + fb*3 + 2];
+        const gy = terrainY(fxw, fzw, terr);
+        const pf = proj(fxw, fyw, fzw);
+        const pg = proj(fxw, gy, fzw);
+        if (pf && pg) {
+          const clipping = fyw < gy - 0.01;
+          ctx.fillStyle = clipping ? '#f87171' : '#34d399';
+          const rad = Math.max(2, Math.min(6, 22 / pf[2]));
+          ctx.beginPath(); ctx.arc(pf[0], pf[1], rad, 0, Math.PI * 2); ctx.fill();
+          // Vertical drop line from foot to terrain surface
+          ctx.strokeStyle = clipping ? 'rgba(248,113,113,0.75)' : 'rgba(52,211,153,0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.moveTo(pf[0], pf[1]); ctx.lineTo(pg[0], pg[1]); ctx.stroke();
+        }
+      }
     }
 
     requestAnimationFrame(frame);
