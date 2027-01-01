@@ -10,6 +10,7 @@
 
 #include <l01q/batch.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -301,5 +302,124 @@ inline void eval_fk_dq_crowd(
 }
 
 #endif // L01Q_HAS_ANIM
+
+// ── FABRIK Inverse Kinematics (Single-Chain AoS & Multi-Character Crowd SoA) ─
+
+struct Vec3f {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+/// Single-chain FABRIK (Forward And Backward Reaching Inverse Kinematics).
+/// - `joints` has length N >= 2 (`joints[0]` stays pinned as the root; `joints[N-1]` reaches `target`).
+/// - `bone_lengths` has length N - 1 (`bone_lengths[i]` = distance between `joints[i]` and `joints[i+1]`).
+/// - Runs `iterations` fixed passes (typically 4..6) with zero heap allocations and NaN-safe normalization.
+inline void solve_fabrik(
+    std::span<Vec3f> joints,
+    std::span<const float> bone_lengths,
+    Vec3f target,
+    int iterations = 4) noexcept {
+    const std::size_t n = joints.size();
+    if (n < 2 || bone_lengths.size() < n - 1) return;
+
+    auto pull = [](Vec3f p, Vec3f anchor, float len) noexcept -> Vec3f {
+        const float dx = p.x - anchor.x;
+        const float dy = p.y - anchor.y;
+        const float dz = p.z - anchor.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        const float inv = (d2 > 1e-12f) ? (len / std::sqrt(d2)) : 0.0f;
+        return {anchor.x + dx * inv, anchor.y + dy * inv, anchor.z + dz * inv};
+    };
+
+    for (int it = 0; it < iterations; ++it) {
+        // Forward reaching (tip -> joint 1; joint 0 stays pinned at root)
+        joints[n - 1] = target;
+        for (std::size_t i = n - 2; i >= 1; --i) {
+            joints[i] = pull(joints[i], joints[i + 1], bone_lengths[i]);
+        }
+        // Backward reaching (root -> tip)
+        for (std::size_t i = 1; i < n; ++i) {
+            joints[i] = pull(joints[i], joints[i - 1], bone_lengths[i - 1]);
+        }
+    }
+}
+
+#if L01Q_HAS_LINALG
+
+/// SoA 3D joint positions for crowd IK: `x[joint_idx * stride + char_idx]`.
+struct Vec3SoA {
+    float* x = nullptr;
+    float* y = nullptr;
+    float* z = nullptr;
+    std::size_t stride = 0;
+};
+
+/// SoA per-character IK targets: `x[char_idx]`, `y[char_idx]`, `z[char_idx]`.
+struct ConstTargetSoA {
+    const float* x = nullptr;
+    const float* y = nullptr;
+    const float* z = nullptr;
+};
+
+namespace detail {
+inline constexpr auto kFabrikStepSoa = l01q::compile<R"(
+fn fabrik_step(inp: in_rec, out: out_rec, len: f64) {
+    let d = vec3(inp.px - inp.ax, inp.py - inp.ay, inp.pz - inp.az);
+    let n = normalize(d);
+    out.ox = inp.ax + n.x * len;
+    out.oy = inp.ay + n.y * len;
+    out.oz = inp.az + n.z * len;
+}
+)">();
+} // namespace detail
+
+/// Multi-character crowd SIMD FABRIK solver.
+/// Solves `num_chars` completely independent IK targets in parallel across SIMD lanes
+/// (8-wide AVX2, 4-wide ARM64 NEON, 4-wide WASM SIMD128) with zero allocations.
+/// - `joints`: N joints in SoA layout (`plane[joint_idx * stride + char_idx]`), `joints[0]` stays pinned.
+/// - `bone_lengths`: N - 1 segment lengths shared by the rig.
+/// - `targets`: per-character target positions (`targets.x[char_idx]`, etc.).
+template <typename VecT = l01q::SimdF32>
+inline void solve_fabrik_crowd(
+    const Vec3SoA& joints,
+    std::size_t num_joints,
+    std::span<const float> bone_lengths,
+    const ConstTargetSoA& targets,
+    int num_chars,
+    int iterations = 4) noexcept {
+    if (num_joints < 2 || bone_lengths.size() < num_joints - 1 || num_chars <= 0) return;
+
+    const std::size_t stride = joints.stride;
+    const std::size_t copy_bytes = static_cast<std::size_t>(num_chars) * sizeof(float);
+    const std::size_t tip_off = (num_joints - 1) * stride;
+
+    auto step = [&](std::size_t p_off, std::size_t a_off, float len) noexcept {
+        l01q::run_soa<VecT>(
+            detail::kFabrikStepSoa, num_chars,
+            l01q::soa_fields(
+                l01q::soa_in<"px">(joints.x + p_off), l01q::soa_in<"py">(joints.y + p_off), l01q::soa_in<"pz">(joints.z + p_off),
+                l01q::soa_in<"ax">(joints.x + a_off), l01q::soa_in<"ay">(joints.y + a_off), l01q::soa_in<"az">(joints.z + a_off)),
+            l01q::soa_fields(
+                l01q::soa_out<"ox">(joints.x + p_off), l01q::soa_out<"oy">(joints.y + p_off), l01q::soa_out<"oz">(joints.z + p_off)),
+            static_cast<double>(len));
+    };
+
+    for (int it = 0; it < iterations; ++it) {
+        // Forward reaching: snap tip to each character's independent target, pull joints N-2..1
+        std::memcpy(joints.x + tip_off, targets.x, copy_bytes);
+        std::memcpy(joints.y + tip_off, targets.y, copy_bytes);
+        std::memcpy(joints.z + tip_off, targets.z, copy_bytes);
+        for (std::size_t i = num_joints - 2; i >= 1; --i) {
+            step(i * stride, (i + 1) * stride, bone_lengths[i]);
+        }
+        // Backward reaching: pull joints 1..N-1 from pinned root (joint 0)
+        for (std::size_t i = 1; i < num_joints; ++i) {
+            step(i * stride, (i - 1) * stride, bone_lengths[i - 1]);
+        }
+    }
+}
+
+#endif // L01Q_HAS_LINALG
 
 } // namespace l01q::skel
