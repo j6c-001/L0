@@ -39,6 +39,8 @@ struct CrowdState {
     std::vector<float> render_pos;
     // Per-character rifle endpoints for rendering: [char * 6] = {butt_x,y,z, muzzle_x,y,z}
     std::vector<float> rifle_pos;
+    // Per-character hand IK targets for rendering: [char * 6] = {l_hand_tgt_xyz, r_hand_tgt_xyz}
+    std::vector<float> hand_tgt_pos;
     // Moving 3D aim target orb [3]
     float aim_target[3]{0.0f, 1.8f, 4.0f};
     // Per-character LOD tier (0, 1, 2) and orbit parameters (radius, base_angle, speed)
@@ -86,6 +88,7 @@ void ensure_init() {
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
+    g_state.hand_tgt_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
     g_state.char_lod.assign(kMaxChars, 0);
     g_state.char_radius.assign(kMaxChars, 0.0f);
     g_state.char_angle0.assign(kMaxChars, 0.0f);
@@ -157,10 +160,12 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         const float theta = g_state.char_angle0[c] + omega * t;
         const float wx = rad * std::cos(theta);
         const float wz = rad * std::sin(theta);
-        // Tangent heading vector (velocity direction) so character faces the direction it walks!
+        // Tangent heading vector (velocity direction) — when Aim IK is ON, torso faces the moving target!
         const float vx = -std::sin(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
         const float vz =  std::cos(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
-        const float heading_yaw = std::atan2(vx, vz);
+        const float walk_yaw = std::atan2(vx, vz);
+        const float aim_yaw  = std::atan2(g_state.aim_target[0] - wx, g_state.aim_target[2] - wz);
+        const float heading_yaw = use_ik ? aim_yaw : walk_yaw;
 
         // Stride cycle synchronized to actual linear walking speed (no foot sliding!)
         const float ph = t * std::fabs(spd) * 3.4f + g_state.char_phase[c];
@@ -304,32 +309,52 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
                 g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
                 g_state.r_ty[c] = r_ground + 0.02f + r_lift;
 
-                // B) Two-handed rifle aiming: shoulder stock -> trigger grip (R hand) + foregrip (L hand)
+                // B) Two-handed rifle aiming: stock at right shoulder, R hand on pistol grip, L hand on foregrip
                 const float shx = rp[25 * 3 + 0], shy = rp[25 * 3 + 1], shz = rp[25 * 3 + 2];
+                const float lshx = rp[18 * 3 + 0], lshy = rp[18 * 3 + 1], lshz = rp[18 * 3 + 2];
                 float adx = atx - shx, ady = aty - shy, adz = atz - shz;
                 const float alen = std::sqrt(adx * adx + ady * ady + adz * adz);
                 const float ainv = (alen > 1e-4f) ? (1.0f / alen) : 0.0f;
                 adx *= ainv; ady *= ainv; adz *= ainv;
 
-                // Rifle anchored near right shoulder/chest, pointed straight at the moving target orb
-                const float bx = shx + adx * 0.04f;
-                const float by = shy + ady * 0.04f - 0.04f;
-                const float bz = shz + adz * 0.04f;
+                // Rifle stock tucked into right shoulder pocket (slightly inward toward collarbone for natural two-hand reach)
+                const float bx = 0.72f * shx + 0.28f * lshx + adx * 0.04f;
+                const float by = 0.72f * shy + 0.28f * lshy + ady * 0.04f - 0.03f;
+                const float bz = 0.72f * shz + 0.28f * lshz + adz * 0.04f;
 
-                // Right hand target = pistol grip (+0.26m along barrel)
-                g_state.ra_tx[c] = bx + adx * 0.26f;
-                g_state.ra_ty[c] = by + ady * 0.26f - 0.04f;
-                g_state.ra_tz[c] = bz + adz * 0.26f;
+                // Right hand target = pistol grip (+0.28m along barrel, slightly below)
+                const float rtx = bx + adx * 0.28f;
+                const float rty = by + ady * 0.28f - 0.05f;
+                const float rtz = bz + adz * 0.28f;
+                g_state.ra_tx[c] = rtx; g_state.ra_ty[c] = rty; g_state.ra_tz[c] = rtz;
 
-                // Left hand target = foregrip (+0.52m along barrel)
-                g_state.la_tx[c] = bx + adx * 0.52f;
-                g_state.la_ty[c] = by + ady * 0.52f - 0.02f;
-                g_state.la_tz[c] = bz + adz * 0.52f;
+                // Left hand target = foregrip (+0.46m along barrel — comfortably inside left arm 0.61m reach)
+                const float ltx = bx + adx * 0.46f;
+                const float lty = by + ady * 0.46f - 0.03f;
+                const float ltz = bz + adz * 0.46f;
+                g_state.la_tx[c] = ltx; g_state.la_ty[c] = lty; g_state.la_tz[c] = ltz;
 
-                // Save rifle butt & muzzle (+0.85m) for rendering
+                // Pole-vector hint: pre-place elbows slightly downward & outward so FABRIK bends naturally!
+                const std::size_t e_idx = 1 * kStride + static_cast<std::size_t>(c);
+                const std::size_t w_idx = 2 * kStride + static_cast<std::size_t>(c);
+                const std::size_t h_idx = 3 * kStride + static_cast<std::size_t>(c);
+                // Right arm initial guess (elbow drops down -0.22m below midpoint)
+                g_state.ra_jx[e_idx] = 0.5f * (shx + rtx); g_state.ra_jy[e_idx] = 0.5f * (shy + rty) - 0.24f; g_state.ra_jz[e_idx] = 0.5f * (shz + rtz);
+                g_state.ra_jx[w_idx] = rtx - adx * 0.07f;  g_state.ra_jy[w_idx] = rty - 0.02f;                g_state.ra_jz[w_idx] = rtz - adz * 0.07f;
+                g_state.ra_jx[h_idx] = rtx;                g_state.ra_jy[h_idx] = rty;                        g_state.ra_jz[h_idx] = rtz;
+                // Left arm initial guess (elbow drops down -0.22m below midpoint)
+                g_state.la_jx[e_idx] = 0.5f * (lshx + ltx); g_state.la_jy[e_idx] = 0.5f * (lshy + lty) - 0.24f; g_state.la_jz[e_idx] = 0.5f * (lshz + ltz);
+                g_state.la_jx[w_idx] = ltx - adx * 0.07f;   g_state.la_jy[w_idx] = lty - 0.02f;                 g_state.la_jz[w_idx] = ltz - adz * 0.07f;
+                g_state.la_jx[h_idx] = ltx;                 g_state.la_jy[h_idx] = lty;                         g_state.la_jz[h_idx] = ltz;
+
+                // Save rifle butt & muzzle (+0.90m) and exact hand target positions for rendering
                 float* rf = g_state.rifle_pos.data() + static_cast<std::size_t>(c) * 6;
                 rf[0] = bx; rf[1] = by; rf[2] = bz;
-                rf[3] = bx + adx * 0.85f; rf[4] = by + ady * 0.85f; rf[5] = bz + adz * 0.85f;
+                rf[3] = bx + adx * 0.90f; rf[4] = by + ady * 0.90f; rf[5] = bz + adz * 0.90f;
+
+                float* ht = g_state.hand_tgt_pos.data() + static_cast<std::size_t>(c) * 6;
+                ht[0] = ltx; ht[1] = lty; ht[2] = ltz;
+                ht[3] = rtx; ht[4] = rty; ht[5] = rtz;
             }
 
             const l01q::skel::Vec3SoA l_soa{g_state.l_jx.data(), g_state.l_jy.data(), g_state.l_jz.data(), kStride};
@@ -349,15 +374,41 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
             const auto ik1 = std::chrono::steady_clock::now();
             g_state.last_ik_us = std::chrono::duration<double, std::micro>(ik1 - ik0).count();
 
-            // Write solved leg + arm joint positions back for rendering
+            // Write solved leg + arm joint positions back, and keep hand/finger detail bones attached to solved wrists!
             for (int c = 0; c < ik_chars; ++c) {
                 float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+                const float old_lw_x = rp[20 * 3 + 0], old_lw_y = rp[20 * 3 + 1], old_lw_z = rp[20 * 3 + 2];
+                const float old_rw_x = rp[27 * 3 + 0], old_rw_y = rp[27 * 3 + 1], old_rw_z = rp[27 * 3 + 2];
+
                 for (std::size_t j = 1; j < 4; ++j) {
                     const std::size_t li = j * kStride + static_cast<std::size_t>(c);
                     rp[kLeftLeg[j]  * 3 + 0] = g_state.l_jx[li];  rp[kLeftLeg[j]  * 3 + 1] = g_state.l_jy[li];  rp[kLeftLeg[j]  * 3 + 2] = g_state.l_jz[li];
                     rp[kRightLeg[j] * 3 + 0] = g_state.r_jx[li];  rp[kRightLeg[j] * 3 + 1] = g_state.r_jy[li];  rp[kRightLeg[j] * 3 + 2] = g_state.r_jz[li];
                     rp[kLeftArm[j]  * 3 + 0] = g_state.la_jx[li]; rp[kLeftArm[j]  * 3 + 1] = g_state.la_jy[li]; rp[kLeftArm[j]  * 3 + 2] = g_state.la_jz[li];
                     rp[kRightArm[j] * 3 + 0] = g_state.ra_jx[li]; rp[kRightArm[j] * 3 + 1] = g_state.ra_jy[li]; rp[kRightArm[j] * 3 + 2] = g_state.ra_jz[li];
+                }
+
+                // Shift left/right hand child bones (thumb/fingers) to follow the solved wrists
+                const float dlx = rp[20 * 3 + 0] - old_lw_x, dly = rp[20 * 3 + 1] - old_lw_y, dlz = rp[20 * 3 + 2] - old_lw_z;
+                const float drx = rp[27 * 3 + 0] - old_rw_x, dry = rp[27 * 3 + 1] - old_rw_y, drz = rp[27 * 3 + 2] - old_rw_z;
+                const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+                auto shift_bone = [&](std::size_t b, float dx, float dy, float dz) {
+                    if (b < active_bones) { rp[b * 3 + 0] += dx; rp[b * 3 + 1] += dy; rp[b * 3 + 2] += dz; }
+                };
+                shift_bone(22, dlx, dly, dlz); shift_bone(23, dlx, dly, dlz);
+                shift_bone(29, drx, dry, drz); shift_bone(30, drx, dry, drz);
+                for (std::size_t b = 48; b <= 57; ++b) shift_bone(b, dlx, dly, dlz);
+                for (std::size_t b = 58; b <= 67; ++b) shift_bone(b, drx, dry, drz);
+                for (std::size_t b = 68; b <= 77; ++b) shift_bone(b, dlx, dly, dlz);
+                for (std::size_t b = 78; b <= 87; ++b) shift_bone(b, drx, dry, drz);
+                // Keep arm twist bones centered on the solved upper/lower arms
+                if (active_bones > 38) {
+                    for (int k = 0; k < 3; ++k) {
+                        rp[35 * 3 + k] = 0.5f * (rp[18 * 3 + k] + rp[19 * 3 + k]);
+                        rp[36 * 3 + k] = 0.5f * (rp[19 * 3 + k] + rp[20 * 3 + k]);
+                        rp[37 * 3 + k] = 0.5f * (rp[25 * 3 + k] + rp[26 * 3 + k]);
+                        rp[38 * 3 + k] = 0.5f * (rp[26 * 3 + k] + rp[27 * 3 + k]);
+                    }
                 }
             }
         }
@@ -366,6 +417,7 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
 
 EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
 EXPORT_FN float* crowd_rifles_ptr() { return g_state.rifle_pos.data(); }
+EXPORT_FN float* crowd_hand_targets_ptr() { return g_state.hand_tgt_pos.data(); }
 EXPORT_FN float* crowd_aim_target_ptr() { return g_state.aim_target; }
 EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }

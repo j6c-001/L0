@@ -110,6 +110,8 @@
         <span><i class="dot" style="background:#fbbf24"></i>LOD1 68b</span>
         <span><i class="dot" style="background:#f472b6"></i>LOD2 31b</span>
         <span><i class="dot" style="background:#34d399"></i>4-Limb IK</span>
+        <span><i class="dot" style="background:#22d3ee"></i>L-Grip</span>
+        <span><i class="dot" style="background:#facc15"></i>R-Grip</span>
         <span><i class="dot" style="background:#f97316"></i>Aim Target</span>
       </div>
     </div>
@@ -358,7 +360,7 @@ createCrowdAnimModule().then(M => {
     }
     ctx.stroke();
 
-    // Draw two-handed rifles & moving aim target orb when FABRIK IK is ON
+    // Draw two-handed rifles, hand IK target rings, & moving aim target orb when FABRIK IK is ON
     if (useIk) {
       const rfOff = M._crowd_rifles_ptr() >> 2;
       ctx.strokeStyle = '#e2e8f0';
@@ -371,6 +373,24 @@ createCrowdAnimModule().then(M => {
         if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
       }
       ctx.stroke();
+
+      // Draw exact Left-Hand (cyan ring) & Right-Hand (yellow ring) IK targets on each rifle
+      const htOff = M._crowd_hand_targets_ptr() >> 2;
+      for (let c = 0; c < Math.min(ikVis, 32); ++c) {
+        const hb = htOff + c * 6;
+        const pl = proj(heapF[hb], heapF[hb + 1], heapF[hb + 2]);
+        const pr = proj(heapF[hb + 3], heapF[hb + 4], heapF[hb + 5]);
+        if (pl) {
+          const rad = Math.max(2.5, Math.min(6.5, 22 / pl[2]));
+          ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(pl[0], pl[1], rad, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (pr) {
+          const rad = Math.max(2.5, Math.min(6.5, 22 / pr[2]));
+          ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(pr[0], pr[1], rad, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
 
       // Moving aim target orb + laser sight lines from first 8 characters
       const atOff = M._crowd_aim_target_ptr() >> 2;
