@@ -209,8 +209,16 @@ Optional 2nd template parameter `Streams` (e.g. `l01q::run_soa<l01q::SimdF32, 2>
 | **Wire / FIX Bytes** | `<l01q/bytes.h>` | `Writer` with fused checksum (`copy_fixed`, `emit_lit`, `emit_u64`, `emit_u64_padded<N>`), SWAR `find_byte`. |
 | **Business Calendar** | `<l01q/cal.h>` | L1d-resident 1-bit/day `Calendar<>`, O(1) `popcnt` `biz_days`, `tzcnt` `next_biz`, `lzcnt` `prev_biz`, `dcf_act360`. |
 | **2D Bicubic LUT** | `<l01q/lut2d.h>` | `BicubicTable2D<NumU, NumV>` self-verifying Chebyshev bicubic table with hugepage support & AVX2 prefetching. |
+| **Skeletal FK** | `<l01q/skeleton.h>` | Topological forward kinematics (`parents[i] < i`): `Mat4f`, `Mat3x4f`, `DualQuatf`, `is_topologically_sorted`, `eval_fk_mat4/mat3x4/dq`, `compute_skin_mat4/mat3x4`, and SIMD crowd-batched `eval_fk_dq_crowd<SimdF32>`. |
 | **Benchmarking** | `<l01q/bench.h>` | `do_not_optimize`, `rdtsc_start`/`rdtsc_end` (x86 `rdtsc`/`rdtscp`, ARM64 `cntvct_el0`), `bench`, interleaved `compare`, Linux `PmuCounters` (`IPC`, `branch_misses`). |
 | **Hardware Probe** | `<l01q/hw.h>` | `VEC_BYTES`, `LANES_U64`, `LANES_U32`, `LANES_F64`, `LANES_F32`, `HAS_MASK_OPS`. |
+
+### 3.1 Skeletal Forward Kinematics Use Cases (`<l01q/skeleton.h>`)
+All routines require a **topologically sorted** parent index array (`parents[i] < i`, root bones have `parents[i] == -1`; verify with `l01q::skel::is_topologically_sorted(parents)`):
+
+- **Single hero character with scale/skew** → `eval_fk_mat3x4` (48 B/bone, 36 FMAs — 25% less bandwidth and ~44% less math than `eval_fk_mat4`) + `compute_skin_mat3x4(world, inv_bind, skin)` for GPU bone palettes.
+- **Single hero character (rigid bones / Dual Quaternion Skinning)** → `eval_fk_dq` (32 B/bone — a 128-bone skeleton fits in 4 KB L1d cache and feeds directly into candy-wrapper-free DQS).
+- **Multi-character crowds / hordes / NPCs** → `eval_fk_dq_crowd<l01q::SimdF32>(local_soa, world_soa, parents, num_chars)`. Stores bones in SoA across characters (`plane[bone * stride + char_idx]`) and runs a `consteval` L01Q `dq_mul` kernel across **8 characters at once on AVX2** (4 on ARM64 NEON / WASM SIMD128) with zero parent-child dependency stalls.
 
 ---
 

@@ -19,4 +19,5 @@
 #include <l01q/packed_struct.h>
 #include <l01q/quant.h>
 #include <l01q/ring.h>
+#include <l01q/skeleton.h>
 #include <l01q/thread.h>
