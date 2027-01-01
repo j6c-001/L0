@@ -210,6 +210,7 @@ Optional 2nd template parameter `Streams` (e.g. `l01q::run_soa<l01q::SimdF32, 2>
 | **Business Calendar** | `<l01q/cal.h>` | L1d-resident 1-bit/day `Calendar<>`, O(1) `popcnt` `biz_days`, `tzcnt` `next_biz`, `lzcnt` `prev_biz`, `dcf_act360`. |
 | **2D Bicubic LUT** | `<l01q/lut2d.h>` | `BicubicTable2D<NumU, NumV>` self-verifying Chebyshev bicubic table with hugepage support & AVX2 prefetching. |
 | **Skeletal FK, IK & Ragdoll** | `<l01q/skeleton.h>` | Topological FK (`Mat4f`, `Mat3x4f`, `DualQuatf`, `eval_fk_mat4/mat3x4/dq`, `eval_fk_dq_crowd_lod<SimdF32>`), FABRIK IK (`solve_fabrik`, `solve_fabrik_crowd<SimdF32>`), and PBD/Verlet crowd ragdoll (`step_ragdoll_crowd<SimdF32>`). |
+| **Mesh Skinning** | `<l01q/skinning.h>` | Indexed 4-bone CPU LBS (`skin_lbs_4bone`) & DQS (`skin_dqs_4bone`), zero-branch L01Q SIMD 2-bone DQS (`skin_dqs_2bone_soa<SimdF32>`), and GPU `RGBA32F` palette packer (`pack_dq_palette_rgba32f`). |
 | **Benchmarking** | `<l01q/bench.h>` | `do_not_optimize`, `rdtsc_start`/`rdtsc_end` (x86 `rdtsc`/`rdtscp`, ARM64 `cntvct_el0`), `bench`, interleaved `compare`, Linux `PmuCounters` (`IPC`, `branch_misses`). |
 | **Hardware Probe** | `<l01q/hw.h>` | `VEC_BYTES`, `LANES_U64`, `LANES_U32`, `LANES_F64`, `LANES_F32`, `HAS_MASK_OPS`. |
 

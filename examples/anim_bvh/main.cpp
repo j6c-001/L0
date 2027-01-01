@@ -3,6 +3,7 @@
 #include "rig_128.h"
 
 #include <l01q/bench.h>
+#include <l01q/skinning.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -349,6 +350,48 @@ int main(int argc, char** argv) {
                 l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(ik_soa, kJ, kLens, tgt_soa, kN, 4);
                 return jy[3 * kStride + 1023];
             });
+
+        // 6. Skeletal Mesh Skinning Benchmark (16,384 vertices: LBS vs DQS vs L01Q AVX2 DQS SoA)
+        std::cout << "\n=== Skeletal Mesh Skinning (<l01q/skinning.h>, 16,384 vertices) ===\n";
+        constexpr int kVerts = 16384;
+        std::vector<l01q::skin::SkinVertex> verts(kVerts);
+        std::vector<l01q::skin::SkinnedPosNorm> out_lbs(kVerts), out_dqs(kVerts);
+        std::vector<float> svx(kVerts), svy(kVerts), svz(kVerts), sw1(kVerts);
+        std::vector<float> arx(kVerts), ary(kVerts), arz(kVerts), arw(kVerts), adx(kVerts), ady(kVerts), adz(kVerts), adw(kVerts);
+        std::vector<float> brx(kVerts), bry(kVerts), brz(kVerts), brw(kVerts), bdx(kVerts), bdy(kVerts), bdz(kVerts), bdw(kVerts);
+        std::vector<float> sox(kVerts), soy(kVerts), soz(kVerts);
+
+        const std::span<const l01q::skel::Mat3x4f> pal34(aos_wrd34.data(), kB);
+        const std::span<const l01q::skel::DualQuatf> pal_dq(aos_wrd_dq.data(), kB);
+        for (int v = 0; v < kVerts; ++v) {
+            const uint16_t b0 = static_cast<uint16_t>(v % 64);
+            const uint16_t b1 = static_cast<uint16_t>((v + 1) % 64);
+            const float w = 0.25f + 0.5f * static_cast<float>(v & 15) / 15.0f;
+            verts[v] = {0.1f * static_cast<float>(v % 7), 0.2f, -0.1f, 0.0f, 1.0f, 0.0f, {b0, b1, 0, 0}, {1.0f - w, w, 0.0f, 0.0f}};
+            svx[v] = verts[v].x; svy[v] = verts[v].y; svz[v] = verts[v].z; sw1[v] = w;
+            const auto& qa = pal_dq[b0]; const auto& qb = pal_dq[b1];
+            arx[v] = qa.r[0]; ary[v] = qa.r[1]; arz[v] = qa.r[2]; arw[v] = qa.r[3];
+            adx[v] = qa.d[0]; ady[v] = qa.d[1]; adz[v] = qa.d[2]; adw[v] = qa.d[3];
+            brx[v] = qb.r[0]; bry[v] = qb.r[1]; brz[v] = qb.r[2]; brw[v] = qb.r[3];
+            bdx[v] = qb.d[0]; bdy[v] = qb.d[1]; bdz[v] = qb.d[2]; bdw[v] = qb.d[3];
+        }
+        const l01q::skin::SkinDqs2SoAIn dqs_in{
+            svx.data(), svy.data(), svz.data(),
+            arx.data(), ary.data(), arz.data(), arw.data(), adx.data(), ady.data(), adz.data(), adw.data(),
+            brx.data(), bry.data(), brz.data(), brw.data(), bdx.data(), bdy.data(), bdz.data(), bdw.data(), sw1.data()};
+        const l01q::skin::SkinPosSoAOut dqs_out{sox.data(), soy.data(), soz.data()};
+
+        l01q::compare<200, 10>(
+            "Skinning 4-Bone LBS AoS (16,384 verts)",
+            [&](std::size_t) { l01q::skin::skin_lbs_4bone(verts, pal34, out_lbs); return out_lbs.back().x; },
+            "Skinning 4-Bone DQS AoS (16,384 verts)",
+            [&](std::size_t) { l01q::skin::skin_dqs_4bone(verts, pal_dq, out_dqs); return out_dqs.back().x; });
+
+        l01q::compare<200, 10>(
+            "Skinning DQS AoS Scalar (16,384 verts)",
+            [&](std::size_t) { l01q::skin::skin_dqs_4bone(verts, pal_dq, out_dqs); return out_dqs.back().x; },
+            "Skinning DQS L01Q AVX2 SoA (16,384 verts)",
+            [&](std::size_t) { l01q::skin::skin_dqs_2bone_soa<l01q::SimdF32>(dqs_in, dqs_out, kVerts); return sox.back(); });
     }
 
     return EXIT_SUCCESS;

@@ -206,6 +206,7 @@ constexpr auto prog = l01q::compile<kHead + kBody>();
 | `l01q::Bytes` | `include/l01q/bytes.h` | `Writer(mut_view, offset, csum)` fusing running byte checksum into `copy_fixed`, `emit_lit`, `emit_u8`, `emit_u64`, `emit_u64_padded<N>` (magic div10), plus SWAR 64-bit `find_byte`. |
 | `l01q::Thread` | `include/l01q/thread.h` | Streaming `make_stage<"name", core, Writes<...>>` + `run_pipeline` (compile-time single-writer check, Linux core pinning, `_mm_pause()`). Batch `WorkerTeam<Cores>::parallel_reduce` (pre-pinned, zero mutexes, 64B-isolated accumulators). |
 | `l01q::skel` | `include/l01q/skeleton.h` | Topological FK (`Mat4f`, `Mat3x4f`, `DualQuatf`, `eval_fk_mat4/mat3x4/dq`, SIMD crowd `eval_fk_dq_crowd_lod<SimdF32>`), FABRIK IK (`solve_fabrik`, `solve_fabrik_crowd<SimdF32>`), and PBD/Verlet crowd ragdoll (`step_ragdoll_crowd<SimdF32>`). |
+| `l01q::skin` | `include/l01q/skinning.h` | CPU 4-bone LBS (`skin_lbs_4bone`) & DQS (`skin_dqs_4bone`), L01Q SIMD 2-bone DQS (`skin_dqs_2bone_soa<SimdF32>`), and GPU `RGBA32F` Dual-Quaternion palette packer (`pack_dq_palette_rgba32f`). |
 
 ---
 

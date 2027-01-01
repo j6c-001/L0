@@ -20,4 +20,5 @@
 #include <l01q/quant.h>
 #include <l01q/ring.h>
 #include <l01q/skeleton.h>
+#include <l01q/skinning.h>
 #include <l01q/thread.h>

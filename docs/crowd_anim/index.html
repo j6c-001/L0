@@ -23,8 +23,9 @@
   .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--green); border:1px solid #134e4a; }
   .spacer { flex:1; }
   .stage { position:relative; width:100%; height:100%; overflow:hidden; }
-  canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
-  canvas:active { cursor:grabbing; }
+  canvas { position:absolute; inset:0; display:block; width:100%; height:100%; touch-action:none; }
+  #cv { cursor:grab; }
+  #cv:active { cursor:grabbing; }
 
   .hud { position:absolute; top:12px; left:12px; width:290px; max-width:calc(100vw - 24px); background:rgba(13,17,23,0.88); backdrop-filter:blur(8px); border:1px solid var(--border); border-radius:10px; padding:12px; transition:opacity .15s, transform .15s; }
   .hud.hidden { opacity:0; pointer-events:none; transform:translateY(-8px); }
@@ -84,6 +85,7 @@
   </header>
 
   <div class="stage">
+    <canvas id="glcv"></canvas>
     <canvas id="cv"></canvas>
     <button id="btnHud" class="hud-btn" title="Toggle HUD (Shift)">HUD [Shift]</button>
     <div id="hud" class="hud">
@@ -98,6 +100,7 @@
       <div class="row"><label>Terrain</label><input id="slTerr" type="range" min="0" max="120" value="65"><span id="vTerr" class="val">0.65</span></div>
       <div class="row"><label>Speed</label><input id="slSpd" type="range" min="0" max="200" value="75"><span id="vSpd" class="val">0.8x</span></div>
       <div class="toggles">
+        <button id="btnView" class="on">View: 3D Mesh</button>
         <button id="btnMove" class="on">Mode: Walk</button>
         <button id="btnLod" class="on">Prefix-LOD: ON</button>
         <button id="btnLodRef" class="on">LOD Ref: Camera</button>
@@ -197,9 +200,12 @@
 
 <script src="./crowd_anim.js"></script>
 <script>
+const glcv = document.getElementById('glcv');
+const gl = glcv.getContext('webgl2', { antialias: true, alpha: false });
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
 const hud = document.getElementById('hud');
+const btnView = document.getElementById('btnView');
 const slChars = document.getElementById('slChars'), vChars = document.getElementById('vChars');
 const slTerr  = document.getElementById('slTerr'),  vTerr  = document.getElementById('vTerr');
 const slSpd   = document.getElementById('slSpd'),   vSpd   = document.getElementById('vSpd');
@@ -216,11 +222,21 @@ const btnHud  = document.getElementById('btnHud'),  btnBench = document.getEleme
 const benchOut = document.getElementById('benchOut'), fpsBadge = document.getElementById('fpsBadge');
 
 let useLod = 1, useIk = 1, isWalking = 1, camLod = 1, manualAim = 0, heroView = 0;
+let view3d = gl ? 1 : 0;
+if (!gl) { btnView.textContent = 'View: Skeleton'; btnView.classList.remove('on'); }
 let aimX = 0.0, aimY = 1.8, aimZ = 3.0;
 let yaw = 0.55, pitch = 0.28, dist = 6.2;
 let simT = 0;
 let lastOrbScreen = null, draggingOrb = false;
 let camBasis = { r0:1, r1:0, r2:0, u0:0, u1:1, u2:0, focal:500 };
+
+btnView.onclick = () => {
+  if (!gl) return;
+  view3d ^= 1;
+  btnView.classList.toggle('on', !!view3d);
+  btnView.textContent = view3d ? 'View: 3D Mesh' : 'View: Skeleton';
+  glcv.style.display = view3d ? 'block' : 'none';
+};
 
 btnHud.onclick = () => hud.classList.toggle('hidden');
 window.addEventListener('keydown', e => { if (e.key === 'Shift') hud.classList.toggle('hidden'); });
@@ -304,9 +320,181 @@ function resize() {
   cv.width = Math.floor(cv.clientWidth * dpr);
   cv.height = Math.floor(cv.clientHeight * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (gl) {
+    glcv.width = cv.width;
+    glcv.height = cv.height;
+    gl.viewport(0, 0, glcv.width, glcv.height);
+  }
 }
 window.addEventListener('resize', resize);
 resize();
+
+// ── WebGL2 Shaded 3D Instanced Mesh Renderer (Terrain + 10K Shaded Armored Humanoids) ──
+let glRenderer = null;
+if (gl) {
+  const compileSh = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const linkProg = (vs, fs) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileSh(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compileSh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    return p;
+  };
+
+  // 1) Shaded terrain program
+  const tProg = linkProg(`#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    uniform mat4 uVP;
+    out vec3 vNorm; out vec3 vPos;
+    void main() { vNorm = aNorm; vPos = aPos; gl_Position = uVP * vec4(aPos, 1.0); }
+  `, `#version 300 es
+    precision mediump float;
+    in vec3 vNorm; in vec3 vPos;
+    out vec4 fragColor;
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 L = normalize(vec3(0.45, 0.82, 0.35));
+      float diff = max(dot(N, L), 0.0);
+      vec2 g = abs(fract(vPos.xz * 0.5 - 0.5) - 0.5) / max(fwidth(vPos.xz * 0.5), 0.001);
+      float grid = 1.0 - min(min(g.x, g.y), 1.0);
+      vec3 base = mix(vec3(0.06, 0.09, 0.14), vec3(0.11, 0.17, 0.25), diff);
+      base += vec3(0.06, 0.16, 0.24) * grid * 0.45;
+      float fog = clamp(1.0 - length(vPos.xz) / 95.0, 0.15, 1.0);
+      fragColor = vec4(mix(vec3(0.043, 0.059, 0.09), base, fog), 1.0);
+    }
+  `);
+
+  // 2) Instanced 3D tapered limb/capsule program (10 floats/instance: p0(3), p1(3), radius(1), rgb(3))
+  const cProg = linkProg(`#version 300 es
+    layout(location=0) in vec3 aUnit;   // unit capsule vertex: x,z in [-1,1], y in [0,1]
+    layout(location=1) in vec3 aUNorm;
+    layout(location=2) in vec3 aP0;
+    layout(location=3) in vec3 aP1;
+    layout(location=4) in float aRad;
+    layout(location=5) in vec3 aCol;
+    uniform mat4 uVP;
+    out vec3 vNorm; out vec3 vCol;
+    void main() {
+      vec3 seg = aP1 - aP0;
+      float len = max(length(seg), 0.001);
+      vec3 up = seg / len;
+      vec3 ref = abs(up.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 right = normalize(cross(ref, up));
+      vec3 fwd = cross(up, right);
+      float taper = 1.0 - 0.18 * abs(aUnit.y * 2.0 - 1.0);
+      vec3 wp = aP0 + up * (aUnit.y * len) + (right * aUnit.x + fwd * aUnit.z) * (aRad * taper);
+      vNorm = normalize(right * aUNorm.x + up * aUNorm.y + fwd * aUNorm.z);
+      vCol = aCol;
+      gl_Position = uVP * vec4(wp, 1.0);
+    }
+  `, `#version 300 es
+    precision mediump float;
+    in vec3 vNorm; in vec3 vCol;
+    out vec4 fragColor;
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 L = normalize(vec3(0.5, 0.85, 0.35));
+      float diff = max(dot(N, L), 0.0);
+      float hemi = 0.5 + 0.5 * N.y;
+      vec3 col = vCol * (0.28 + 0.22 * hemi + 0.65 * diff);
+      fragColor = vec4(col, 1.0);
+    }
+  `);
+
+  // Build unit 8-sided tapered prism/capsule mesh
+  const segs = 8;
+  const uVerts = [], uIdx = [];
+  // Bottom cap center (0), bottom ring (1..8), top ring (9..16), top cap center (17)
+  uVerts.push(0, 0, 0, 0, -1, 0);
+  for (let i = 0; i < segs; ++i) {
+    const a = (i / segs) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    uVerts.push(ca, 0.08, sa, ca, -0.25, sa);
+  }
+  for (let i = 0; i < segs; ++i) {
+    const a = (i / segs) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    uVerts.push(ca, 0.92, sa, ca, 0.25, sa);
+  }
+  uVerts.push(0, 1, 0, 0, 1, 0);
+  for (let i = 0; i < segs; ++i) {
+    const n = (i + 1) % segs;
+    uIdx.push(0, 1 + n, 1 + i);
+    uIdx.push(1 + i, 1 + n, 9 + n, 1 + i, 9 + n, 9 + i);
+    uIdx.push(17, 9 + i, 9 + n);
+  }
+
+  const cVao = gl.createVertexArray();
+  gl.bindVertexArray(cVao);
+  const cVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(uVerts), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  const cIbo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cIbo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(uIdx), gl.STATIC_DRAW);
+
+  const kMaxInst = 65536;
+  const instData = new Float32Array(kMaxInst * 10);
+  const instVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, instVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, instData.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 40, 0);  gl.vertexAttribDivisor(2, 1);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 40, 12); gl.vertexAttribDivisor(3, 1);
+  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 40, 24); gl.vertexAttribDivisor(4, 1);
+  gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, 40, 28); gl.vertexAttribDivisor(5, 1);
+
+  // Terrain mesh buffers (65x65 grid)
+  const tN = 64, tVao = gl.createVertexArray(), tVbo = gl.createBuffer(), tIbo = gl.createBuffer();
+  const tIdx = [];
+  for (let z = 0; z < tN; ++z) for (let x = 0; x < tN; ++x) {
+    const i = z * (tN + 1) + x;
+    tIdx.push(i, i + tN + 1, i + 1, i + 1, i + tN + 1, i + tN + 2);
+  }
+  gl.bindVertexArray(tVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, tVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, (tN + 1) * (tN + 1) * 6 * 4, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, tIbo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(tIdx), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+
+  const tVerts = new Float32Array((tN + 1) * (tN + 1) * 6);
+  let lastTerrAmp = -1;
+  function updateTerrainMesh(amp) {
+    if (Math.abs(amp - lastTerrAmp) < 1e-4) return;
+    lastTerrAmp = amp;
+    const rad = 52.0;
+    let p = 0;
+    for (let zi = 0; zi <= tN; ++zi) {
+      const z = -rad + (2 * rad * zi) / tN;
+      for (let xi = 0; xi <= tN; ++xi) {
+        const x = -rad + (2 * rad * xi) / tN;
+        const y = terrainY(x, z, amp);
+        const eps = 0.2;
+        const ddx = (terrainY(x + eps, z, amp) - terrainY(x - eps, z, amp)) / (2 * eps);
+        const ddz = (terrainY(x, z + eps, amp) - terrainY(x, z - eps, amp)) / (2 * eps);
+        tVerts[p++] = x; tVerts[p++] = y; tVerts[p++] = z;
+        tVerts[p++] = -ddx; tVerts[p++] = 1.0; tVerts[p++] = -ddz;
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, tVbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, tVerts);
+  }
+
+  glRenderer = {
+    tProg, cProg, tVao, cVao, instVbo, instData, kMaxInst,
+    tCount: tIdx.length, cCount: uIdx.length,
+    uT_VP: gl.getUniformLocation(tProg, 'uVP'),
+    uC_VP: gl.getUniformLocation(cProg, 'uVP'),
+    updateTerrainMesh
+  };
+}
 
 function terrainY(x, z, amp) {
   if (amp <= 1e-4) return 0;
@@ -389,8 +577,12 @@ createCrowdAnimModule().then(M => {
     btnStand.style.display = st.ragdoll > 0 ? 'inline-block' : 'none';
 
     const W = cv.clientWidth, H = cv.clientHeight;
-    ctx.fillStyle = '#0b0f17';
-    ctx.fillRect(0, 0, W, H);
+    if (view3d && glRenderer) {
+      ctx.clearRect(0, 0, W, H);
+    } else {
+      ctx.fillStyle = '#0b0f17';
+      ctx.fillRect(0, 0, W, H);
+    }
 
     const posOff = M._crowd_positions_ptr() >> 2;
 
@@ -404,6 +596,108 @@ createCrowdAnimModule().then(M => {
     const focal = Math.min(W, H) * 0.95;
     camBasis = { r0, r1, r2, u0, u1, u2, focal };
 
+    // Build matching WebGL2 column-major View-Projection matrix when 3D Mesh view is active
+    if (view3d && glRenderer) {
+      const fovy = 2 * Math.atan((H * 0.5) / focal);
+      const asp = W / Math.max(1, H), near = 0.25, far = 200.0;
+      const pf = 1.0 / Math.tan(fovy * 0.5), nf = 1.0 / (near - far);
+      const trX = -(r0*camX2 + r1*camY2 + r2*camZ2);
+      const trY = -(u0*camX2 + u1*camY2 + u2*camZ2);
+      const trZ =  (f0*camX2 + f1*camY2 + f2*camZ2);
+      const p00 = pf / asp, p11 = pf, p22 = (far + near) * nf, p23 = 2 * far * near * nf;
+      const vp = new Float32Array([
+        p00*r0, p11*u0, -p22*f0, f0,
+        p00*r1, p11*u1, -p22*f1, f1,
+        p00*r2, p11*u2, -p22*f2, f2,
+        p00*trX, p11*trY, p22*trZ + p23, -trZ
+      ]);
+
+      glRenderer.updateTerrainMesh(terr);
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(0.043, 0.059, 0.09, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // Draw shaded terrain
+      gl.useProgram(glRenderer.tProg);
+      gl.uniformMatrix4fv(glRenderer.uT_VP, false, vp);
+      gl.bindVertexArray(glRenderer.tVao);
+      gl.drawElements(gl.TRIANGLES, glRenderer.tCount, gl.UNSIGNED_SHORT, 0);
+
+      // Pack instanced shaded 3D armored humanoids (full 15-limb capsules for closest 2000, torso+legs for 2000..10000!)
+      const lodOff = M._crowd_lods_ptr();
+      const rfOff = M._crowd_rifles_ptr() >> 2;
+      const nAnim3d = st.lod0 + st.lod1 + st.lod2;
+      const ikVis3d = useLod ? (st.lod0 + st.lod1) : nAnim3d;
+      const tierRgb = [
+        [0.22, 0.74, 0.97], // LOD0 cyan
+        [0.98, 0.75, 0.14], // LOD1 amber
+        [0.96, 0.45, 0.71], // LOD2 magenta
+        [0.98, 0.44, 0.52], // Ragdoll rose
+        [0.65, 0.55, 0.98]  // Get-Up violet
+      ];
+      // [boneA, boneB, radius]
+      const fullSegs = [
+        [0, 3, 0.13], [3, 5, 0.08], [5, 6, 0.11],           // pelvis-chest, neck-head, head cap
+        [7, 8, 0.068], [8, 9, 0.055], [9, 10, 0.045],       // L leg + foot
+        [12, 13, 0.068], [13, 14, 0.055], [14, 15, 0.045],  // R leg + foot
+        [18, 19, 0.052], [19, 20, 0.044],                   // L arm
+        [25, 26, 0.052], [26, 27, 0.044]                    // R arm
+      ];
+      const farSegs = [[0, 3, 0.13], [3, 6, 0.11], [7, 9, 0.06], [12, 14, 0.06]];
+      const idata = glRenderer.instData;
+      let nInst = 0;
+      const pushSeg = (x0, y0, z0, x1, y1, z1, rad, r, g, b) => {
+        if (nInst >= glRenderer.kMaxInst) return;
+        const o = nInst * 10;
+        idata[o]=x0; idata[o+1]=y0; idata[o+2]=z0;
+        idata[o+3]=x1; idata[o+4]=y1; idata[o+5]=z1;
+        idata[o+6]=rad; idata[o+7]=r; idata[o+8]=g; idata[o+9]=b;
+        ++nInst;
+      };
+
+      for (let c = 0; c < nChars; ++c) {
+        const tier = heapU[lodOff + c];
+        const col = tierRgb[tier] || tierRgb[2];
+        const base = posOff + c * 128 * 3;
+        const segs = (c < 1800 || tier === 0 || tier === 3 || tier === 4) ? fullSegs : farSegs;
+        const isIkChar = useIk && c < ikVis3d && tier !== 3 && tier !== 4;
+        for (let k = 0; k < segs.length; ++k) {
+          const a = segs[k][0], b = segs[k][1], rad = segs[k][2];
+          // Tint IK-controlled limbs slightly emerald so FABRIK is clearly readable on solid 3D characters
+          const limbIk = isIkChar && k >= 3 && segs === fullSegs;
+          const r = limbIk ? 0.22 : col[0], g = limbIk ? 0.85 : col[1], bl = limbIk ? 0.62 : col[2];
+          pushSeg(heapF[base+a*3], heapF[base+a*3+1], heapF[base+a*3+2],
+                  heapF[base+b*3], heapF[base+b*3+1], heapF[base+b*3+2], rad, r, g, bl);
+        }
+        // Solid metallic rifle barrel
+        if (isIkChar) {
+          const rb = rfOff + c * 6;
+          if (!(heapF[rb] === 0 && heapF[rb+1] === 0 && heapF[rb+3] === 0)) {
+            pushSeg(heapF[rb], heapF[rb+1], heapF[rb+2], heapF[rb+3], heapF[rb+4], heapF[rb+5], 0.032, 0.88, 0.91, 0.96);
+          }
+        }
+      }
+      // Shaded 3D orange aim target orb & red grenade
+      if (useIk) {
+        const atOff3 = M._crowd_aim_target_ptr() >> 2;
+        const ax = heapF[atOff3], ay = heapF[atOff3+1], az = heapF[atOff3+2];
+        pushSeg(ax, ay - 0.16, az, ax, ay + 0.16, az, 0.17, 1.0, 0.48, 0.12);
+      }
+      const gOff3 = M._crowd_grenade_ptr() >> 2;
+      if (heapF[gOff3] > 0.5) {
+        const gx = heapF[gOff3+1], gy = heapF[gOff3+2], gz = heapF[gOff3+3];
+        pushSeg(gx, gy - 0.10, gz, gx, gy + 0.10, gz, 0.11, 0.96, 0.22, 0.22);
+      }
+
+      gl.useProgram(glRenderer.cProg);
+      gl.uniformMatrix4fv(glRenderer.uC_VP, false, vp);
+      gl.bindVertexArray(glRenderer.cVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, glRenderer.instVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, idata.subarray(0, nInst * 10));
+      gl.drawElementsInstanced(gl.TRIANGLES, glRenderer.cCount, gl.UNSIGNED_SHORT, 0, nInst);
+      gl.bindVertexArray(null);
+    }
+
     function proj(x, y, z) {
       const dx = x - camX2, dy = y - camY2, dz = z - camZ2;
       const cz = dx*f0 + dy*f1 + dz*f2;
@@ -413,6 +707,9 @@ createCrowdAnimModule().then(M => {
       return [W * 0.5 + (cx / cz) * focal, H * 0.5 - (cy / cz) * focal, cz];
     }
 
+    // In Skeleton mode draw 2D wireframe terrain + bones; in 3D Mesh mode only draw crisp 2D overlays (sight lines, shockwave, target rings)
+    const lodOff = M._crowd_lods_ptr();
+    if (!view3d) {
     // Terrain wireframe grid (finer resolution near origin so hills under feet are crystal clear)
     ctx.strokeStyle = 'rgba(56,189,248,0.18)';
     ctx.lineWidth = 1;
@@ -430,8 +727,6 @@ createCrowdAnimModule().then(M => {
     ctx.stroke();
 
     // Draw skeletons batched by tier (0=LOD0 cyan, 1=LOD1 amber, 2=LOD2 magenta, 3=Ragdoll rose, 4=Get-Up violet!)
-    // For huge crowds (>450), draw full articulated bones for the closest/active 450 and fast 3-line silhouettes for the rest so Canvas2D stays 60 FPS even at 10,000 chars!
-    const lodOff = M._crowd_lods_ptr();
     const colors = ['#38bdf8', '#fbbf24', '#f472b6', '#fb7185', '#a78bfa'];
     const lodCounts = [128, 68, 31, 31, 31];
     const fullDrawLimit = 450;
@@ -464,6 +759,7 @@ createCrowdAnimModule().then(M => {
       }
       ctx.stroke();
     }
+    } // end !view3d
 
     // Draw in-flight grenade & expanding blast radius shockwave ring!
     const gOff = M._crowd_grenade_ptr() >> 2;
@@ -494,10 +790,11 @@ createCrowdAnimModule().then(M => {
       ctx.stroke();
     }
 
-    // Highlight 4-limb IK chains (exact animated LOD0+LOD1 count — ragdolls live in slots >= n_anim)
+    // Highlight 4-limb IK chains & 2D rifle lines in Skeleton mode (in 3D Mesh mode, limbs & rifles are solid WebGL2 capsules!)
     const nAnim = st.lod0 + st.lod1 + st.lod2;
     const ikVis = useLod ? (st.lod0 + st.lod1) : nAnim;
     if (ikVis > 0) {
+    if (!view3d) {
     ctx.strokeStyle = useIk ? '#34d399' : '#f87171';
     ctx.lineWidth = dist < 8 ? 2.8 : 1.9;
     ctx.beginPath();
@@ -513,10 +810,12 @@ createCrowdAnimModule().then(M => {
       }
     }
     ctx.stroke();
+    }
 
-    // Draw two-handed rifles, hand IK target rings, & moving aim target orb when FABRIK IK is ON
+    // Draw two-handed rifles (in Skeleton mode), hand IK target rings, & moving aim target orb when FABRIK IK is ON
     if (useIk) {
       const rfOff = M._crowd_rifles_ptr() >> 2;
+      if (!view3d) {
       ctx.strokeStyle = '#e2e8f0';
       ctx.lineWidth = dist < 8 ? 3.5 : 2.2;
       ctx.beginPath();
@@ -528,6 +827,7 @@ createCrowdAnimModule().then(M => {
         if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
       }
       ctx.stroke();
+      }
 
       // Draw exact Left-Hand (cyan ring) & Right-Hand (yellow ring) IK targets on each rifle
       const htOff = M._crowd_hand_targets_ptr() >> 2;
