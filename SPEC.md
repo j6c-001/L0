@@ -137,7 +137,10 @@ intrinsic_call ::= ident "(" expr ( "," expr )* ")"
   - `max(a, b)` — maximum of `a` and `b`.
   - `clamp(x, lo, hi)` — lowers to `min(max(x, lo), hi)`.
   - `abs(x)` — branchless two's-complement absolute value (`(x ^ mask) - mask`), or IEEE-754 sign-bit clear for `f64`.
-  - Quant & conversion intrinsics (`f64`): `fast_exp(x)`, `fast_log(x)`, `fast_sqrt(x)`, `fast_sin(x)`, `fast_cos(x)` (branchless Estrin FMA polynomials, zero `libm` calls), `f64(x)`, `u64(x)`.
+  - Math & quant intrinsics (`f64`, branchless SIMD polynomials, zero `libm` calls — optional `fast_*` aliases also accepted):
+    `exp(x)`, `exp_small(x)`, `exp_neg_small(x)`, `expm1(x)`, `log(x)`, `sqrt(x)`, `rcp(x)`, `rsqrt(x)`, `qroot(x)`, `sin(x)`, `cos(x)`, `acos(x)`, `atan2(y, x)`, `erfc(x)`, `norm_cdf(x)`.
+  - Vector & bitwise helpers: `vec3(x, y, z)`, `vec4(x, y, z, w)`, `dot(a, b)`, `cross(a, b)`, `andnot(mask, x)`.
+  - Conversions & range guards: `f64(x)`, `u64(x)`, `as_bool(x)`, `out_of_pos_range(x, hi)`, `out_of_exp_range(x, lo, hi)`.
 
 ### 5.3 Magic-Number Division & Modulo
 - In `a / d` and `a % d`:

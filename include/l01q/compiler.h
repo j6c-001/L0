@@ -1108,34 +1108,35 @@ struct Compiler {
                     emit(Inst{Op::Abs, rt, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, rt, false, 0};
                 }
-                if (name == "fast_exp" || name == "fast_log" || name == "fast_sqrt" ||
-                    name == "fast_erfc" || name == "fast_sin" || name == "fast_cos" ||
-                    name == "fast_acos" ||
-                    name == "fast_norm_cdf" || name == "fast_expm1" || name == "fast_rcp" ||
-                    name == "fast_rsqrt" || name == "fast_qroot" ||
-                    name == "fast_exp_small" || name == "fast_exp_neg_small") {
-                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after quant intrinsic");
+                const std::string_view mname = name.starts_with("fast_") ? name.substr(5) : name;
+                if (mname == "exp" || mname == "log" || mname == "sqrt" ||
+                    mname == "erfc" || mname == "sin" || mname == "cos" ||
+                    mname == "acos" ||
+                    mname == "norm_cdf" || mname == "expm1" || mname == "rcp" ||
+                    mname == "rsqrt" || mname == "qroot" ||
+                    mname == "exp_small" || mname == "exp_neg_small") {
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after math intrinsic");
                     const uint16_t dst = alloc_reg();
                     Op op = Op::FastExp;
-                    if (name == "fast_log")           op = Op::FastLog;
-                    if (name == "fast_sqrt")          op = Op::FastSqrt;
-                    if (name == "fast_erfc")          op = Op::FastErfc;
-                    if (name == "fast_sin")           op = Op::FastSin;
-                    if (name == "fast_cos")           op = Op::FastCos;
-                    if (name == "fast_acos")          op = Op::FastAcos;
-                    if (name == "fast_norm_cdf")      op = Op::FastNormCdf;
-                    if (name == "fast_expm1")         op = Op::FastExpm1;
-                    if (name == "fast_rcp")           op = Op::FastRcp;
-                    if (name == "fast_rsqrt")         op = Op::FastRsqrt;
-                    if (name == "fast_qroot")         op = Op::FastQroot;
-                    if (name == "fast_exp_small")     op = Op::FastExpSmall;
-                    if (name == "fast_exp_neg_small") op = Op::FastExpNegSmall;
+                    if (mname == "log")           op = Op::FastLog;
+                    if (mname == "sqrt")          op = Op::FastSqrt;
+                    if (mname == "erfc")          op = Op::FastErfc;
+                    if (mname == "sin")           op = Op::FastSin;
+                    if (mname == "cos")           op = Op::FastCos;
+                    if (mname == "acos")          op = Op::FastAcos;
+                    if (mname == "norm_cdf")      op = Op::FastNormCdf;
+                    if (mname == "expm1")         op = Op::FastExpm1;
+                    if (mname == "rcp")           op = Op::FastRcp;
+                    if (mname == "rsqrt")         op = Op::FastRsqrt;
+                    if (mname == "qroot")         op = Op::FastQroot;
+                    if (mname == "exp_small")     op = Op::FastExpSmall;
+                    if (mname == "exp_neg_small") op = Op::FastExpNegSmall;
                     emit(Inst{op, ValueType::F64, dst, x.reg, 0, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
                 }
-                if (name == "fast_atan2") {
-                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in fast_atan2");
-                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after fast_atan2");
+                if (mname == "atan2") {
+                    const ExprVal y = parse_expr(); expect(TokKind::Comma, "l01q::Compiler: expected ',' in atan2");
+                    const ExprVal x = parse_expr(); expect(TokKind::RParen, "l01q::Compiler: expected ')' after atan2");
                     const uint16_t dst = alloc_reg();
                     emit(Inst{Op::FastAtan2, ValueType::F64, dst, y.reg, x.reg, 0, 0, {}});
                     return ExprVal{dst, ValueType::F64, false, 0};
