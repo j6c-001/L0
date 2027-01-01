@@ -29,15 +29,21 @@ struct CrowdState {
     std::vector<float> lrx, lry, lrz, lrw, ldx, ldy, ldz, ldw;
     std::vector<float> wrx, wry, wrz, wrw, wdx, wdy, wdz, wdw;
 
-    // SoA leg FABRIK buffers (4 joints: Hip, Knee, Ankle, Ball) for Left & Right legs
+    // SoA leg & arm FABRIK buffers (4 joints each) for Left/Right legs + Left/Right arms
     std::vector<float> l_jx, l_jy, l_jz, l_tx, l_ty, l_tz;
     std::vector<float> r_jx, r_jy, r_jz, r_tx, r_ty, r_tz;
+    std::vector<float> la_jx, la_jy, la_jz, la_tx, la_ty, la_tz;
+    std::vector<float> ra_jx, ra_jy, ra_jz, ra_tx, ra_ty, ra_tz;
 
     // Flat world positions for JS renderer: [char * kBones * 3 + bone * 3 + {0,1,2}]
     std::vector<float> render_pos;
-    // Per-character LOD tier (0, 1, 2) and world anchor (x, z)
+    // Per-character rifle endpoints for rendering: [char * 6] = {butt_x,y,z, muzzle_x,y,z}
+    std::vector<float> rifle_pos;
+    // Moving 3D aim target orb [3]
+    float aim_target[3]{0.0f, 1.8f, 4.0f};
+    // Per-character LOD tier (0, 1, 2) and orbit parameters (radius, base_angle, speed)
     std::vector<uint8_t> char_lod;
-    std::vector<float> char_x, char_z, char_phase;
+    std::vector<float> char_radius, char_angle0, char_speed, char_phase;
 
     double last_fk_us = 0.0;
     double last_ik_us = 0.0;
@@ -73,27 +79,36 @@ void ensure_init() {
     g_state.l_tx.assign(kStride, 0.0f); g_state.l_ty.assign(kStride, 0.0f); g_state.l_tz.assign(kStride, 0.0f);
     g_state.r_jx.assign(n_leg, 0.0f); g_state.r_jy.assign(n_leg, 0.0f); g_state.r_jz.assign(n_leg, 0.0f);
     g_state.r_tx.assign(kStride, 0.0f); g_state.r_ty.assign(kStride, 0.0f); g_state.r_tz.assign(kStride, 0.0f);
+    g_state.la_jx.assign(n_leg, 0.0f); g_state.la_jy.assign(n_leg, 0.0f); g_state.la_jz.assign(n_leg, 0.0f);
+    g_state.la_tx.assign(kStride, 0.0f); g_state.la_ty.assign(kStride, 0.0f); g_state.la_tz.assign(kStride, 0.0f);
+    g_state.ra_jx.assign(n_leg, 0.0f); g_state.ra_jy.assign(n_leg, 0.0f); g_state.ra_jz.assign(n_leg, 0.0f);
+    g_state.ra_tx.assign(kStride, 0.0f); g_state.ra_ty.assign(kStride, 0.0f); g_state.ra_tz.assign(kStride, 0.0f);
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
+    g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
     g_state.char_lod.assign(kMaxChars, 0);
-    g_state.char_x.assign(kMaxChars, 0.0f);
-    g_state.char_z.assign(kMaxChars, 0.0f);
+    g_state.char_radius.assign(kMaxChars, 0.0f);
+    g_state.char_angle0.assign(kMaxChars, 0.0f);
+    g_state.char_speed.assign(kMaxChars, 1.35f);
     g_state.char_phase.assign(kMaxChars, 0.0f);
 
-    // Arrange characters in concentric rings so LOD0/LOD1/LOD2 tiers are visually clear
-    // Index 0 = Player at origin (0, 0)
-    g_state.char_x[0] = 0.0f;
-    g_state.char_z[0] = 0.0f;
-    g_state.char_phase[0] = 0.0f;
+    // Arrange characters on concentric walking rings (actual locomotion across the terrain!)
+    // Index 0 = Hero walking a small inner patrol loop (radius 1.4m)
+    g_state.char_radius[0] = 1.40f;
+    g_state.char_angle0[0] = 0.0f;
+    g_state.char_speed[0]  = 1.25f;
+    g_state.char_phase[0]  = 0.0f;
     int idx = 1;
     for (int ring = 1; idx < kMaxChars; ++ring) {
-        const float radius = 1.65f * static_cast<float>(ring);
-        const int count = std::max(6, static_cast<int>(2.0f * 3.14159265f * radius / 1.55f));
+        const float radius = 2.1f + 1.65f * static_cast<float>(ring);
+        const int count = std::max(6, static_cast<int>(2.0f * 3.14159265f * radius / 1.70f));
+        const float dir = (ring % 2 == 0) ? 1.0f : -1.0f;
         for (int k = 0; k < count && idx < kMaxChars; ++k) {
             const float a = (2.0f * 3.14159265f * static_cast<float>(k)) / static_cast<float>(count) + 0.17f * static_cast<float>(ring);
-            g_state.char_x[idx] = radius * std::cos(a);
-            g_state.char_z[idx] = radius * std::sin(a);
-            g_state.char_phase[idx] = 0.73f * static_cast<float>(idx);
+            g_state.char_radius[idx] = radius;
+            g_state.char_angle0[idx] = a;
+            g_state.char_speed[idx]  = dir * (1.15f + 0.25f * static_cast<float>(idx % 3));
+            g_state.char_phase[idx]  = 0.73f * static_cast<float>(idx);
             ++idx;
         }
     }
@@ -129,14 +144,30 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         g_state.char_lod[c] = (c < n_lod0) ? 0 : ((c < n_lod0 + n_lod1) ? 1 : 2);
     }
 
-    // 2. Procedural gait + arm swing + finger curl local poses
+    // Update moving 3D aim target orb (orbits & bobs so everyone tracks it smoothly)
+    g_state.aim_target[0] = 2.8f * std::sin(t * 0.65f);
+    g_state.aim_target[1] = 1.65f + 0.65f * std::sin(t * 1.15f);
+    g_state.aim_target[2] = 2.8f * std::cos(t * 0.45f);
+
+    // 2. Procedural locomotion (actual walking movement along terrain) + gait + finger curl
     for (int c = 0; c < num_chars; ++c) {
-        const float ph = t * 4.2f + g_state.char_phase[c];
+        const float rad = g_state.char_radius[c];
+        const float spd = g_state.char_speed[c];
+        const float omega = spd / std::max(rad, 0.5f);
+        const float theta = g_state.char_angle0[c] + omega * t;
+        const float wx = rad * std::cos(theta);
+        const float wz = rad * std::sin(theta);
+        // Tangent heading vector (velocity direction) so character faces the direction it walks!
+        const float vx = -std::sin(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
+        const float vz =  std::cos(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
+        const float heading_yaw = std::atan2(vx, vz);
+
+        // Stride cycle synchronized to actual linear walking speed (no foot sliding!)
+        const float ph = t * std::fabs(spd) * 3.4f + g_state.char_phase[c];
         const float s = std::sin(ph);
         const float cs = std::cos(ph);
         const float s2 = std::sin(2.0f * ph);
-        const float wx = g_state.char_x[c];
-        const float wz = g_state.char_z[c];
+
         // Keep hips at a smooth pelvis height slightly below peak ridges so feet must bend via IK to clear hills
         const float gy_center = terrain_height(wx, wz, terrain_amp);
         const float gy_l = terrain_height(wx - 0.14f, wz + 0.10f, terrain_amp);
@@ -145,8 +176,8 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
 
         const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
 
-        // Root (0): bobbing hips on terrain
-        write_local_bone(c, 0, 0.04f * cs, 0.08f * s, 0.04f * s, {wx, gy_hip + 0.86f + 0.03f * s2, wz});
+        // Root (0): actual world locomotion + heading yaw + hip bob
+        write_local_bone(c, 0, 0.04f * cs, heading_yaw + 0.06f * s, 0.03f * s, {wx, gy_hip + 0.86f + 0.03f * s2, wz});
         // Spine/Chest/Head (1..6)
         write_local_bone(c, 1, 0.05f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[1]);
         write_local_bone(c, 2, 0.04f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[2]);
@@ -233,63 +264,100 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         }
     }
 
-    // 5. Optional Crowd SIMD128 FABRIK Foot Placement IK on uneven terrain
+    // 5. Optional Crowd SIMD128 FABRIK: Foot Placement IK (both legs) + Two-Handed Rifle Aiming IK (both arms!)
     g_state.last_ik_us = 0.0;
     if (use_ik) {
         const int ik_chars = use_lod ? (n_lod0 + n_lod1) : num_chars;
         if (ik_chars > 0) {
-            constexpr std::array<std::size_t, 4> kLeftIdx  = {7, 8, 9, 10};
-            constexpr std::array<std::size_t, 4> kRightIdx = {12, 13, 14, 15};
+            constexpr std::array<std::size_t, 4> kLeftLeg  = {7, 8, 9, 10};
+            constexpr std::array<std::size_t, 4> kRightLeg = {12, 13, 14, 15};
+            constexpr std::array<std::size_t, 4> kLeftArm  = {18, 19, 20, 21};
+            constexpr std::array<std::size_t, 4> kRightArm = {25, 26, 27, 28};
             constexpr std::array<float, 3> kLegLens = {0.43f, 0.42f, 0.134f};
+            constexpr std::array<float, 3> kArmLens = {0.28f, 0.25f, 0.08f};
+
+            const float atx = g_state.aim_target[0];
+            const float aty = g_state.aim_target[1];
+            const float atz = g_state.aim_target[2];
 
             for (int c = 0; c < ik_chars; ++c) {
                 const float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
                 for (std::size_t j = 0; j < 4; ++j) {
                     const std::size_t li = j * kStride + static_cast<std::size_t>(c);
-                    g_state.l_jx[li] = rp[kLeftIdx[j] * 3 + 0];
-                    g_state.l_jy[li] = rp[kLeftIdx[j] * 3 + 1];
-                    g_state.l_jz[li] = rp[kLeftIdx[j] * 3 + 2];
-                    g_state.r_jx[li] = rp[kRightIdx[j] * 3 + 0];
-                    g_state.r_jy[li] = rp[kRightIdx[j] * 3 + 1];
-                    g_state.r_jz[li] = rp[kRightIdx[j] * 3 + 2];
+                    g_state.l_jx[li]  = rp[kLeftLeg[j]  * 3 + 0]; g_state.l_jy[li]  = rp[kLeftLeg[j]  * 3 + 1]; g_state.l_jz[li]  = rp[kLeftLeg[j]  * 3 + 2];
+                    g_state.r_jx[li]  = rp[kRightLeg[j] * 3 + 0]; g_state.r_jy[li]  = rp[kRightLeg[j] * 3 + 1]; g_state.r_jz[li]  = rp[kRightLeg[j] * 3 + 2];
+                    g_state.la_jx[li] = rp[kLeftArm[j]  * 3 + 0]; g_state.la_jy[li] = rp[kLeftArm[j]  * 3 + 1]; g_state.la_jz[li] = rp[kLeftArm[j]  * 3 + 2];
+                    g_state.ra_jx[li] = rp[kRightArm[j] * 3 + 0]; g_state.ra_jy[li] = rp[kRightArm[j] * 3 + 1]; g_state.ra_jz[li] = rp[kRightArm[j] * 3 + 2];
                 }
-                // Plant each character's feet independently onto the rolling terrain heightfield
-                // Stance foot snaps directly to terrain; swing foot lifts cleanly over hills
+
+                // A) Independent terrain foot targets synced to walking gait phase
+                const float ph = t * std::fabs(g_state.char_speed[c]) * 3.4f + g_state.char_phase[c];
                 const float lx = rp[10 * 3 + 0], lz = rp[10 * 3 + 2];
                 const float l_ground = terrain_height(lx, lz, terrain_amp);
-                const float l_lift = std::max(0.0f, std::sin(t * 4.2f + g_state.char_phase[c])) * 0.22f;
+                const float l_lift = std::max(0.0f, std::sin(ph)) * 0.22f;
                 g_state.l_tx[c] = lx; g_state.l_tz[c] = lz;
                 g_state.l_ty[c] = l_ground + 0.02f + l_lift;
 
                 const float rx = rp[15 * 3 + 0], rz = rp[15 * 3 + 2];
                 const float r_ground = terrain_height(rx, rz, terrain_amp);
-                const float r_lift = std::max(0.0f, -std::sin(t * 4.2f + g_state.char_phase[c])) * 0.22f;
+                const float r_lift = std::max(0.0f, -std::sin(ph)) * 0.22f;
                 g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
                 g_state.r_ty[c] = r_ground + 0.02f + r_lift;
+
+                // B) Two-handed rifle aiming: shoulder stock -> trigger grip (R hand) + foregrip (L hand)
+                const float shx = rp[25 * 3 + 0], shy = rp[25 * 3 + 1], shz = rp[25 * 3 + 2];
+                float adx = atx - shx, ady = aty - shy, adz = atz - shz;
+                const float alen = std::sqrt(adx * adx + ady * ady + adz * adz);
+                const float ainv = (alen > 1e-4f) ? (1.0f / alen) : 0.0f;
+                adx *= ainv; ady *= ainv; adz *= ainv;
+
+                // Rifle anchored near right shoulder/chest, pointed straight at the moving target orb
+                const float bx = shx + adx * 0.04f;
+                const float by = shy + ady * 0.04f - 0.04f;
+                const float bz = shz + adz * 0.04f;
+
+                // Right hand target = pistol grip (+0.26m along barrel)
+                g_state.ra_tx[c] = bx + adx * 0.26f;
+                g_state.ra_ty[c] = by + ady * 0.26f - 0.04f;
+                g_state.ra_tz[c] = bz + adz * 0.26f;
+
+                // Left hand target = foregrip (+0.52m along barrel)
+                g_state.la_tx[c] = bx + adx * 0.52f;
+                g_state.la_ty[c] = by + ady * 0.52f - 0.02f;
+                g_state.la_tz[c] = bz + adz * 0.52f;
+
+                // Save rifle butt & muzzle (+0.85m) for rendering
+                float* rf = g_state.rifle_pos.data() + static_cast<std::size_t>(c) * 6;
+                rf[0] = bx; rf[1] = by; rf[2] = bz;
+                rf[3] = bx + adx * 0.85f; rf[4] = by + ady * 0.85f; rf[5] = bz + adz * 0.85f;
             }
 
             const l01q::skel::Vec3SoA l_soa{g_state.l_jx.data(), g_state.l_jy.data(), g_state.l_jz.data(), kStride};
             const l01q::skel::Vec3SoA r_soa{g_state.r_jx.data(), g_state.r_jy.data(), g_state.r_jz.data(), kStride};
+            const l01q::skel::Vec3SoA la_soa{g_state.la_jx.data(), g_state.la_jy.data(), g_state.la_jz.data(), kStride};
+            const l01q::skel::Vec3SoA ra_soa{g_state.ra_jx.data(), g_state.ra_jy.data(), g_state.ra_jz.data(), kStride};
             const l01q::skel::ConstTargetSoA l_tgt{g_state.l_tx.data(), g_state.l_ty.data(), g_state.l_tz.data()};
             const l01q::skel::ConstTargetSoA r_tgt{g_state.r_tx.data(), g_state.r_ty.data(), g_state.r_tz.data()};
+            const l01q::skel::ConstTargetSoA la_tgt{g_state.la_tx.data(), g_state.la_ty.data(), g_state.la_tz.data()};
+            const l01q::skel::ConstTargetSoA ra_tgt{g_state.ra_tx.data(), g_state.ra_ty.data(), g_state.ra_tz.data()};
 
             const auto ik0 = std::chrono::steady_clock::now();
-            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(l_soa, 4, kLegLens, l_tgt, ik_chars, 4);
-            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(r_soa, 4, kLegLens, r_tgt, ik_chars, 4);
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(l_soa,  4, kLegLens, l_tgt,  ik_chars, 4);
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(r_soa,  4, kLegLens, r_tgt,  ik_chars, 4);
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(la_soa, 4, kArmLens, la_tgt, ik_chars, 4);
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(ra_soa, 4, kArmLens, ra_tgt, ik_chars, 4);
             const auto ik1 = std::chrono::steady_clock::now();
             g_state.last_ik_us = std::chrono::duration<double, std::micro>(ik1 - ik0).count();
 
-            // Write solved leg joint positions back for rendering
+            // Write solved leg + arm joint positions back for rendering
             for (int c = 0; c < ik_chars; ++c) {
                 float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
                 for (std::size_t j = 1; j < 4; ++j) {
                     const std::size_t li = j * kStride + static_cast<std::size_t>(c);
-                    rp[kLeftIdx[j] * 3 + 0] = g_state.l_jx[li];
-                    rp[kLeftIdx[j] * 3 + 1] = g_state.l_jy[li];
-                    rp[kLeftIdx[j] * 3 + 2] = g_state.l_jz[li];
-                    rp[kRightIdx[j] * 3 + 0] = g_state.r_jx[li];
-                    rp[kRightIdx[j] * 3 + 1] = g_state.r_jy[li];
-                    rp[kRightIdx[j] * 3 + 2] = g_state.r_jz[li];
+                    rp[kLeftLeg[j]  * 3 + 0] = g_state.l_jx[li];  rp[kLeftLeg[j]  * 3 + 1] = g_state.l_jy[li];  rp[kLeftLeg[j]  * 3 + 2] = g_state.l_jz[li];
+                    rp[kRightLeg[j] * 3 + 0] = g_state.r_jx[li];  rp[kRightLeg[j] * 3 + 1] = g_state.r_jy[li];  rp[kRightLeg[j] * 3 + 2] = g_state.r_jz[li];
+                    rp[kLeftArm[j]  * 3 + 0] = g_state.la_jx[li]; rp[kLeftArm[j]  * 3 + 1] = g_state.la_jy[li]; rp[kLeftArm[j]  * 3 + 2] = g_state.la_jz[li];
+                    rp[kRightArm[j] * 3 + 0] = g_state.ra_jx[li]; rp[kRightArm[j] * 3 + 1] = g_state.ra_jy[li]; rp[kRightArm[j] * 3 + 2] = g_state.ra_jz[li];
                 }
             }
         }
@@ -297,6 +365,8 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
 }
 
 EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
+EXPORT_FN float* crowd_rifles_ptr() { return g_state.rifle_pos.data(); }
+EXPORT_FN float* crowd_aim_target_ptr() { return g_state.aim_target; }
 EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
 
