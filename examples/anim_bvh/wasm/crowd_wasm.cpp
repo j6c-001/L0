@@ -96,7 +96,14 @@ struct CrowdState {
     std::vector<float> char_radius, char_angle0, char_speed, char_phase;
     // PBD / Verlet Ragdoll SoA buffers [particle * kStride + char_id] (indexed directly by char_id for O(1) mixed FK + Ragdoll!)
     std::vector<float> rag_x, rag_y, rag_z, rag_px, rag_py, rag_pz, rag_gy;
-    std::vector<uint8_t> char_ragdoll; // per-character flag: 0 = animated FK+IK, 1 = PBD ragdoll
+    // Per-character state: 0 = animated FK+IK, 1 = active PBD ragdoll, 2 = blending get-up from ragdoll -> standing
+    std::vector<uint8_t> char_ragdoll;
+    // Get-up blend progress [0..1] (negative = staggered delay before rising) & snapshot of settled ragdoll pose [char * 31 * 3]
+    std::vector<float> char_getup_t;
+    std::vector<float> getup_pose;
+    // Per-character smoothed aim yaw & pitch (eliminates any snapping when aim target enters/leaves front cone!)
+    std::vector<float> char_aim_yaw, char_aim_pitch;
+    std::vector<uint8_t> char_aim_init;
     // Compact contiguous ragdoll SoA scratch for SIMD step_ragdoll_crowd
     std::vector<float> rsim_x, rsim_y, rsim_z, rsim_px, rsim_py, rsim_pz, rsim_gy;
     std::vector<int> rag_ids;
@@ -159,6 +166,11 @@ void ensure_init() {
     g_state.rsim_px.assign(n_rag, 0.0f); g_state.rsim_py.assign(n_rag, 0.0f); g_state.rsim_pz.assign(n_rag, 0.0f);
     g_state.rsim_gy.assign(n_rag, 0.0f);
     g_state.char_ragdoll.assign(kMaxChars, 0);
+    g_state.char_getup_t.assign(kMaxChars, 0.0f);
+    g_state.getup_pose.assign(static_cast<std::size_t>(kMaxChars) * 31 * 3, 0.0f);
+    g_state.char_aim_yaw.assign(kMaxChars, 0.0f);
+    g_state.char_aim_pitch.assign(kMaxChars, -0.18f);
+    g_state.char_aim_init.assign(kMaxChars, 0);
     g_state.rag_ids.assign(kMaxChars, 0);
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
@@ -259,12 +271,45 @@ EXPORT_FN void crowd_init() {
 
 EXPORT_FN void crowd_trigger_ragdoll(int enable, int num_chars, float blast_strength) {
     ensure_init();
+    num_chars = std::clamp(num_chars, 1, kMaxChars);
     if (!enable) {
-        std::fill(g_state.char_ragdoll.begin(), g_state.char_ragdoll.end(), 0);
-        g_state.ragdoll_count = 0;
-        g_state.last_rag_us = 0.0;
+        // Begin staggered smooth get-up blend from each ragdoll's actual landed world position!
+        for (int id = 0; id < kMaxChars; ++id) {
+            if (g_state.char_ragdoll[id] == 1) {
+                g_state.char_ragdoll[id] = 2; // getting up
+                // Stagger start slightly (0.0 .. 0.45s) so crowd doesn't rise in robotic unison
+                g_state.char_getup_t[id] = -0.045f * static_cast<float>(id % 10);
+
+                // Relocate character's patrol ring/angle to where its ragdoll pelvis actually landed!
+                const float hx = g_state.rag_x[static_cast<std::size_t>(id)];
+                const float hz = g_state.rag_z[static_cast<std::size_t>(id)];
+                const float new_rad = std::max(0.6f, std::sqrt(hx * hx + hz * hz));
+                const float cur_ang = std::atan2(hz, hx);
+                const float omega = g_state.char_speed[id] / std::max(new_rad, 0.5f);
+                g_state.char_radius[id] = new_rad;
+                g_state.char_angle0[id] = cur_ang - omega * g_state.walk_time;
+
+                // Snapshot the 31-bone settled ragdoll pose for smooth interpolation
+                float* gp = g_state.getup_pose.data() + static_cast<std::size_t>(id) * 31 * 3;
+                for (std::size_t p = 0; p < kRagParticles; ++p) {
+                    const std::size_t idx = p * kStride + static_cast<std::size_t>(id);
+                    const std::size_t b = kRagBones[p];
+                    gp[b * 3 + 0] = g_state.rag_x[idx];
+                    gp[b * 3 + 1] = g_state.rag_y[idx];
+                    gp[b * 3 + 2] = g_state.rag_z[idx];
+                }
+                auto lerp_g = [&](std::size_t dst_b, std::size_t a, std::size_t b, float w) {
+                    for (int j = 0; j < 3; ++j) gp[dst_b * 3 + j] = gp[a * 3 + j] + (gp[b * 3 + j] - gp[a * 3 + j]) * w;
+                };
+                lerp_g(1, 0, 3, 0.33f); lerp_g(2, 0, 3, 0.67f);
+                lerp_g(4, 3, 5, 0.50f); lerp_g(6, 3, 5, 1.35f);
+                lerp_g(10, 8, 9, 1.18f); lerp_g(11, 8, 9, 1.28f);
+                lerp_g(15, 13, 14, 1.18f); lerp_g(16, 13, 14, 1.28f);
+                lerp_g(17, 3, 18, 0.45f); lerp_g(21, 19, 20, 1.25f); lerp_g(22, 19, 20, 1.15f); lerp_g(23, 19, 20, 1.38f);
+                lerp_g(24, 3, 25, 0.45f); lerp_g(28, 26, 27, 1.25f); lerp_g(29, 26, 27, 1.15f); lerp_g(30, 26, 27, 1.38f);
+            }
+        }
         g_state.gren_vis[0] = 0.0f;
-        g_state.gren_vis[4] = 0.0f;
         return;
     }
     // radius <= 0 means global blast affecting all characters
@@ -341,9 +386,17 @@ EXPORT_FN void crowd_step(
     const float ref_z = cam_lod ? cam_z : 0.0f;
 
     for (int id = 0; id < num_chars; ++id) {
-        if (g_state.char_ragdoll[id]) {
+        if (g_state.char_ragdoll[id] == 1) {
             g_state.rag_ids[n_rag++] = id;
             continue;
+        }
+        // Advance get-up blend timer for recovering characters (state 2 -> 0 over 1.35s)
+        if (g_state.char_ragdoll[id] == 2) {
+            g_state.char_getup_t[id] += dt_t / 1.35f;
+            if (g_state.char_getup_t[id] >= 1.0f) {
+                g_state.char_getup_t[id] = 1.0f;
+                g_state.char_ragdoll[id] = 0;
+            }
         }
         const float rad = g_state.char_radius[id];
         const float spd = g_state.char_speed[id];
@@ -389,8 +442,13 @@ EXPORT_FN void crowd_step(
         const float vz =  std::cos(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
         const float heading_yaw = std::atan2(vx, vz);
 
-        // Stride cycle synchronized to actual walking speed, or calm breathing in Idle
-        const float gait_amp = is_walking ? 1.0f : 0.0f;
+        // Freeze locomotion in place while a character is mid-getup (state 2) so they rise cleanly where they fell
+        const bool getting_up = (g_state.char_ragdoll[id] == 2);
+        const float gait_amp = (is_walking && !getting_up) ? 1.0f : 0.0f;
+        if (getting_up && is_walking) {
+            // Keep world position pinned while rising
+            g_state.char_angle0[id] -= omega * dt_t;
+        }
         const float ph = wt * std::fabs(spd) * 3.4f + g_state.char_phase[id];
         const float breath = std::sin(t * 2.2f + g_state.char_phase[id]);
         const float s = std::sin(ph) * gait_amp;
@@ -567,15 +625,32 @@ EXPORT_FN void crowd_step(
 
                 constexpr float kMaxYaw = 0.96f;   // ~55 deg front cone half-angle
                 constexpr float kMaxPitch = 0.62f; // ~35 deg vertical pitch limit
-                const bool in_front_cone = (std::fabs(dyaw) <= kMaxYaw) && (horiz > 0.35f);
+                const bool in_front_cone = (g_state.char_ragdoll[id] == 0) && (std::fabs(dyaw) <= kMaxYaw) && (horiz > 0.35f);
                 g_state.char_aiming[c] = in_front_cone ? 1 : 0;
 
-                float aim_yaw_final = fwd_yaw;
-                float aim_pitch_final = -0.18f; // Natural forward low-ready stance when target is behind/out of cone
+                float desired_yaw = fwd_yaw;
+                float desired_pitch = -0.18f; // Natural forward low-ready stance when target is behind/out of cone
                 if (in_front_cone) {
-                    aim_yaw_final = fwd_yaw + dyaw;
-                    aim_pitch_final = std::clamp(std::atan2(tdy, std::max(horiz, 0.1f)), -kMaxPitch, kMaxPitch);
+                    desired_yaw = fwd_yaw + dyaw;
+                    desired_pitch = std::clamp(std::atan2(tdy, std::max(horiz, 0.1f)), -kMaxPitch, kMaxPitch);
                 }
+
+                // Smoothly blend aim yaw & pitch (exponential damping — NEVER snaps when target leaves cone!)
+                if (!g_state.char_aim_init[id]) {
+                    g_state.char_aim_yaw[id] = desired_yaw;
+                    g_state.char_aim_pitch[id] = desired_pitch;
+                    g_state.char_aim_init[id] = 1;
+                } else {
+                    const float alpha = 1.0f - std::exp(-6.5f * dt_t);
+                    float err_y = desired_yaw - g_state.char_aim_yaw[id];
+                    while (err_y >  3.14159265f) err_y -= 6.28318530f;
+                    while (err_y < -3.14159265f) err_y += 6.28318530f;
+                    g_state.char_aim_yaw[id] += err_y * alpha;
+                    g_state.char_aim_pitch[id] += (desired_pitch - g_state.char_aim_pitch[id]) * alpha;
+                }
+
+                const float aim_yaw_final = g_state.char_aim_yaw[id];
+                const float aim_pitch_final = g_state.char_aim_pitch[id];
 
                 const float cp = std::cos(aim_pitch_final);
                 const float adx = std::sin(aim_yaw_final) * cp;
@@ -709,6 +784,60 @@ EXPORT_FN void crowd_step(
                     }
                 }
             }
+        }
+    }
+
+    // 5b. Smooth Get-Up Animation Blend (ragdoll ground pose -> crouch push-up -> standing FK/IK pose!)
+    for (int c = 0; c < n_anim; ++c) {
+        const int id = g_state.slot_to_char[c];
+        if (g_state.char_ragdoll[id] != 2) continue;
+        const float u_raw = std::clamp(g_state.char_getup_t[id], 0.0f, 1.0f);
+        // Smoothstep S-curve for natural acceleration/deceleration while standing up
+        const float u = u_raw * u_raw * (3.0f - 2.0f * u_raw);
+        // Mid-rise crouch arc (peaks at u = 0.5: hips dip slightly & hands press down before extending upright)
+        const float crouch = 4.0f * u * (1.0f - u);
+
+        float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+        const float* gp = g_state.getup_pose.data() + static_cast<std::size_t>(id) * 31 * 3;
+        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+
+        // Save delta on wrists before blending so LOD0/LOD1 fingers follow smoothly
+        const float prev_lw[3] = {rp[20*3], rp[20*3+1], rp[20*3+2]};
+        const float prev_rw[3] = {rp[27*3], rp[27*3+1], rp[27*3+2]};
+
+        for (std::size_t b = 0; b < 31; ++b) {
+            float bx = gp[b * 3 + 0] + (rp[b * 3 + 0] - gp[b * 3 + 0]) * u;
+            float by = gp[b * 3 + 1] + (rp[b * 3 + 1] - gp[b * 3 + 1]) * u;
+            float bz = gp[b * 3 + 2] + (rp[b * 3 + 2] - gp[b * 3 + 2]) * u;
+            // Subtle crouch dip on upper body + knee push-up during mid-getup
+            if (b <= 6 || b >= 17) by -= 0.16f * crouch;
+            const float gy_b = terrain_height(bx, bz, terrain_amp) + 0.03f;
+            if (by < gy_b) by = gy_b;
+            rp[b * 3 + 0] = bx; rp[b * 3 + 1] = by; rp[b * 3 + 2] = bz;
+        }
+        // Shift detail bones (31..active_bones-1) smoothly alongside their parent torso/wrists
+        const float dl[3] = {rp[20*3] - prev_lw[0], rp[20*3+1] - prev_lw[1], rp[20*3+2] - prev_lw[2]};
+        const float dr[3] = {rp[27*3] - prev_rw[0], rp[27*3+1] - prev_rw[1], rp[27*3+2] - prev_rw[2]};
+        for (std::size_t b = 31; b < active_bones; ++b) {
+            const bool is_lh = (b >= 48 && b <= 57) || (b >= 68 && b <= 77);
+            const bool is_rh = (b >= 58 && b <= 67) || (b >= 78 && b <= 87);
+            if (is_lh) {
+                rp[b*3] += dl[0]; rp[b*3+1] += dl[1]; rp[b*3+2] += dl[2];
+            } else if (is_rh) {
+                rp[b*3] += dr[0]; rp[b*3+1] += dr[1]; rp[b*3+2] += dr[2];
+            } else {
+                const int32_t par = anim::kRig128.parents[b];
+                if (par >= 0 && par < 31) {
+                    rp[b*3] = rp[par*3]; rp[b*3+1] = rp[par*3+1]; rp[b*3+2] = rp[par*3+2];
+                }
+            }
+        }
+        // Hide rifle/hand targets while mid-getup until mostly upright (u > 0.75)
+        if (u < 0.75f) {
+            float* rf = g_state.rifle_pos.data() + static_cast<std::size_t>(c) * 6;
+            for (int k = 0; k < 6; ++k) rf[k] = 0.0f;
+            float* ht = g_state.hand_tgt_pos.data() + static_cast<std::size_t>(c) * 6;
+            for (int k = 0; k < 6; ++k) ht[k] = 0.0f;
         }
     }
 

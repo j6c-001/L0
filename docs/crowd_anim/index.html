@@ -486,6 +486,7 @@ createCrowdAnimModule().then(M => {
       ctx.beginPath();
       for (let c = 0; c < ikVis; ++c) {
         const rb = rfOff + c * 6;
+        if (heapF[rb] === 0 && heapF[rb + 3] === 0 && heapF[rb + 1] === 0) continue;
         const p1 = proj(heapF[rb], heapF[rb + 1], heapF[rb + 2]);
         const p2 = proj(heapF[rb + 3], heapF[rb + 4], heapF[rb + 5]);
         if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
@@ -496,6 +497,7 @@ createCrowdAnimModule().then(M => {
       const htOff = M._crowd_hand_targets_ptr() >> 2;
       for (let c = 0; c < Math.min(ikVis, 32); ++c) {
         const hb = htOff + c * 6;
+        if (heapF[hb] === 0 && heapF[hb + 1] === 0 && heapF[hb + 3] === 0) continue;
         const pl = proj(heapF[hb], heapF[hb + 1], heapF[hb + 2]);
         const pr = proj(heapF[hb + 3], heapF[hb + 4], heapF[hb + 5]);
         if (pl) {
