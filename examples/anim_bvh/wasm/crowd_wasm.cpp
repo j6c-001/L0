@@ -1,6 +1,7 @@
 // L01Q Crowd Animation 128-Bone FK + Prefix-LOD + FABRIK IK WebAssembly Demo
 #include <l01q/skeleton.h>
 #include "../rig_128.h"
+#include "../getup_clip.h"
 
 #include <algorithm>
 #include <array>
@@ -423,9 +424,9 @@ EXPORT_FN void crowd_step(
             g_state.rag_ids[n_rag++] = id;
             continue;
         }
-        // Advance get-up blend timer for recovering characters (state 2 -> 0 over 1.8s)
+        // Advance get-up blend timer for recovering characters (state 2 -> 0 over 2.2s CMU 140_08 mocap!)
         if (g_state.char_ragdoll[id] == 2) {
-            g_state.char_getup_t[id] += dt_t / 1.80f;
+            g_state.char_getup_t[id] += dt_t / 2.20f;
             if (g_state.char_getup_t[id] >= 1.0f) {
                 g_state.char_getup_t[id] = 1.0f;
                 g_state.char_ragdoll[id] = 0;
@@ -834,30 +835,60 @@ EXPORT_FN void crowd_step(
         }
     }
 
-    // 5b. Smooth Get-Up Animation Blend (ragdoll ground pose -> crouch push-up -> standing FK/IK pose!)
+    // 5b. Real CMU 140_08 BVH Get-Up Mocap Playback + Ragdoll-In / Standing-Out Cross-Fade!
     for (int c = 0; c < n_anim; ++c) {
         const int id = g_state.slot_to_char[c];
         if (g_state.char_ragdoll[id] != 2) continue;
         const float u_raw = std::clamp(g_state.char_getup_t[id], 0.0f, 1.0f);
-        // Smoothstep S-curve for natural acceleration/deceleration while standing up
-        const float u = u_raw * u_raw * (3.0f - 2.0f * u_raw);
-        // Mid-rise crouch arc (peaks at u = 0.5: hips dip slightly & hands press down before extending upright)
-        const float crouch = 4.0f * u * (1.0f - u);
+
+        // Map u_raw into CMU 140_08 keyframes [0 .. kGetupFrames-1] with smooth in/out cross-fades
+        const float f_pos = std::clamp((u_raw - 0.12f) / 0.76f, 0.0f, 1.0f) * static_cast<float>(anim::kGetupFrames - 1);
+        const std::size_t f0 = static_cast<std::size_t>(f_pos);
+        const std::size_t f1 = std::min(f0 + 1, anim::kGetupFrames - 1);
+        const float frac = f_pos - static_cast<float>(f0);
+
+        const float w_in_raw  = std::clamp(u_raw / 0.20f, 0.0f, 1.0f);
+        const float w_in      = w_in_raw * w_in_raw * (3.0f - 2.0f * w_in_raw);
+        const float w_out_raw = std::clamp((u_raw - 0.82f) / 0.18f, 0.0f, 1.0f);
+        const float w_out     = w_out_raw * w_out_raw * (3.0f - 2.0f * w_out_raw);
 
         float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
         const float* gp = g_state.getup_pose.data() + static_cast<std::size_t>(id) * 31 * 3;
         const std::size_t active_bones = (c < n_lod0) ? 128 : ((c < n_lod0 + n_lod1) ? 68 : 31);
 
-        // Save delta on wrists before blending so LOD0/LOD1 fingers follow smoothly
+        // Anchor CMU clip at the character's standing XZ & terrain floor height, rotated to heading_yaw
+        const float rad_g = g_state.char_radius[id];
+        const float spd_g = g_state.char_speed[id];
+        const float th_g  = g_state.char_angle0[id] + (spd_g / std::max(rad_g, 0.5f)) * wt;
+        const float ax = rad_g * std::cos(th_g);
+        const float az = rad_g * std::sin(th_g);
+        const float ay = terrain_height(ax, az, terrain_amp);
+        const float vx_g = -std::sin(th_g) * (spd_g >= 0.0f ? 1.0f : -1.0f);
+        const float vz_g =  std::cos(th_g) * (spd_g >= 0.0f ? 1.0f : -1.0f);
+        const float yaw_g = std::atan2(vx_g, vz_g);
+        const float cy = std::cos(yaw_g), sy = std::sin(yaw_g);
+
         const float prev_lw[3] = {rp[20*3], rp[20*3+1], rp[20*3+2]};
         const float prev_rw[3] = {rp[27*3], rp[27*3+1], rp[27*3+2]};
 
         for (std::size_t b = 0; b < 31; ++b) {
-            float bx = gp[b * 3 + 0] + (rp[b * 3 + 0] - gp[b * 3 + 0]) * u;
-            float by = gp[b * 3 + 1] + (rp[b * 3 + 1] - gp[b * 3 + 1]) * u;
-            float bz = gp[b * 3 + 2] + (rp[b * 3 + 2] - gp[b * 3 + 2]) * u;
-            // Subtle crouch dip on upper body + knee push-up during mid-getup
-            if (b <= 6 || b >= 17) by -= 0.16f * crouch;
+            const std::size_t i0 = (f0 * 31 + b) * 3;
+            const std::size_t i1 = (f1 * 31 + b) * 3;
+            const float lx = anim::kGetupPos[i0 + 0] + (anim::kGetupPos[i1 + 0] - anim::kGetupPos[i0 + 0]) * frac;
+            const float ly = anim::kGetupPos[i0 + 1] + (anim::kGetupPos[i1 + 1] - anim::kGetupPos[i0 + 1]) * frac;
+            const float lz = anim::kGetupPos[i0 + 2] + (anim::kGetupPos[i1 + 2] - anim::kGetupPos[i0 + 2]) * frac;
+            const float mx = ax + cy * lx + sy * lz;
+            const float my = ay + ly;
+            const float mz = az - sy * lx + cy * lz;
+
+            float bx = gp[b * 3 + 0] + (mx - gp[b * 3 + 0]) * w_in;
+            float by = gp[b * 3 + 1] + (my - gp[b * 3 + 1]) * w_in;
+            float bz = gp[b * 3 + 2] + (mz - gp[b * 3 + 2]) * w_in;
+
+            bx = bx + (rp[b * 3 + 0] - bx) * w_out;
+            by = by + (rp[b * 3 + 1] - by) * w_out;
+            bz = bz + (rp[b * 3 + 2] - bz) * w_out;
+
             const float gy_b = terrain_height(bx, bz, terrain_amp) + 0.03f;
             if (by < gy_b) by = gy_b;
             rp[b * 3 + 0] = bx; rp[b * 3 + 1] = by; rp[b * 3 + 2] = bz;
@@ -879,8 +910,8 @@ EXPORT_FN void crowd_step(
                 }
             }
         }
-        // Hide rifle/hand targets while mid-getup until mostly upright (u > 0.75)
-        if (u < 0.75f) {
+        // Hide rifle/hand targets while mid-getup until mostly upright (u_raw > 0.85)
+        if (u_raw < 0.85f) {
             float* rf = g_state.rifle_pos.data() + static_cast<std::size_t>(c) * 6;
             for (int k = 0; k < 6; ++k) rf[k] = 0.0f;
             float* ht = g_state.hand_tgt_pos.data() + static_cast<std::size_t>(c) * 6;
