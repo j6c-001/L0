@@ -100,6 +100,10 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l01q::quant::fast_sqrt_v(l01q::quant::fast_sqrt_v(a.v))}; }
     [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fexp_neg_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(_mm256_xor_ps(a.v, _mm256_set1_ps(-0.0f)))}; }
+    [[gnu::always_inline]] static SimdF32 ffloor(SimdF32 a) noexcept { return {_mm256_floor_ps(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fceil(SimdF32 a) noexcept { return {_mm256_ceil_ps(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fround(SimdF32 a) noexcept { return {_mm256_round_ps(a.v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)}; }
+    [[gnu::always_inline]] static SimdF32 ftrunc(SimdF32 a) noexcept { return {_mm256_round_ps(a.v, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC)}; }
 };
 
 } // namespace l01q::detail
@@ -182,6 +186,10 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l01q::quant::fast_sqrt_v(l01q::quant::fast_sqrt_v(a.v))}; }
     [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fexp_neg_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(wasm_f32x4_neg(a.v))}; }
+    [[gnu::always_inline]] static SimdF32 ffloor(SimdF32 a) noexcept { return {wasm_f32x4_floor(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fceil(SimdF32 a) noexcept { return {wasm_f32x4_ceil(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fround(SimdF32 a) noexcept { return {wasm_f32x4_nearest(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 ftrunc(SimdF32 a) noexcept { return {wasm_f32x4_trunc(a.v)}; }
 };
 
 } // namespace l01q::detail
@@ -269,6 +277,10 @@ struct SimdOps<SimdF32> {
     [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l01q::quant::fast_sqrt_v(l01q::quant::fast_sqrt_v(a.v))}; }
     [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(a.v)}; }
     [[gnu::always_inline]] static SimdF32 fexp_neg_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(vnegq_f32(a.v))}; }
+    [[gnu::always_inline]] static SimdF32 ffloor(SimdF32 a) noexcept { return {vrndmq_f32(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fceil(SimdF32 a) noexcept { return {vrndpq_f32(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fround(SimdF32 a) noexcept { return {vrndnq_f32(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 ftrunc(SimdF32 a) noexcept { return {vrndq_f32(a.v)}; }
 };
 
 } // namespace l01q::detail

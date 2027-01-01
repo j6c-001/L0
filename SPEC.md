@@ -140,8 +140,9 @@ intrinsic_call ::= ident "(" expr ( "," expr )* ")"
   - `clamp(x, lo, hi)` — lowers to `min(max(x, lo), hi)`.
   - `abs(x)` — branchless two's-complement absolute value (`(x ^ mask) - mask`), or IEEE-754 sign-bit clear for `f64`.
   - Math & quant intrinsics (`f64`, branchless SIMD polynomials, zero `libm` calls — optional `fast_*` aliases also accepted):
-    `exp(x)`, `exp_small(x)`, `exp_neg_small(x)`, `expm1(x)`, `log(x)`, `sqrt(x)`, `rcp(x)`, `rsqrt(x)`, `qroot(x)`, `sin(x)`, `cos(x)`, `acos(x)`, `atan2(y, x)`, `erfc(x)`, `norm_cdf(x)`.
-  - Vector & bitwise helpers: `vec3(x, y, z)`, `vec4(x, y, z, w)`, `dot(a, b)`, `cross(a, b)`, `andnot(mask, x)`.
+    `exp`, `exp2`, `exp_small`, `exp_neg_small`, `expm1`, `log`, `log2`, `pow`, `sqrt`, `rcp`, `rsqrt`, `qroot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `tanh`, `erfc`, `norm_cdf`, `floor`, `ceil`, `round`, `trunc`, `fract`, `lerp`/`mix`, `smoothstep`, `fma`, `sign`, `copysign`.
+  - Integer bit-manipulation & widening math (`u64`): `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `bswap`, `mul_hi`, `andnot`.
+  - Vector, matrix, quaternion & animation helpers (compile-time expanded): `vec2`, `vec3`, `vec4`, `dot`, `cross`, `length`, `distance`, `normalize`, `reflect`, `project`, `refract`, `outer`, `mat2`, `mat3`, `mat4`, `mul`, `transpose`, `trace`, `det`, `inverse`, `rot2`, `rot_x`, `rot_y`, `rot_z`, `translate`, `scale`, `shear2`, `shear3`, `trs`, `look_at`, `perspective`, `ortho`, `qmul`, `qconj`, `qrot`, `qaxis`, `qeuler`, `nlerp`, `slerp`, `qmat3`, `qmat4`, `qtwist`, `dq`, `dq_from_rt`, `dq_mul`, `dq_norm`, `dq_transform`, `dq_blend`.
   - Conversions & range guards: `f64(x)`, `u64(x)`, `as_bool(x)`, `out_of_pos_range(x, hi)`, `out_of_exp_range(x, lo, hi)`.
 
 ### 5.3 Magic-Number Division & Modulo

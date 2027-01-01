@@ -152,6 +152,14 @@ template <Inst I, std::size_t NRegs, typename VecT>
         r[I.dst] = Ops::fexp_small(r[I.src1]);
     } else if constexpr (I.op == Op::FastExpNegSmall) {
         r[I.dst] = Ops::fexp_neg_small(r[I.src1]);
+    } else if constexpr (I.op == Op::Floor) {
+        r[I.dst] = Ops::ffloor(r[I.src1]);
+    } else if constexpr (I.op == Op::Ceil) {
+        r[I.dst] = Ops::fceil(r[I.src1]);
+    } else if constexpr (I.op == Op::Round) {
+        r[I.dst] = Ops::fround(r[I.src1]);
+    } else if constexpr (I.op == Op::Trunc) {
+        r[I.dst] = Ops::ftrunc(r[I.src1]);
     } else if constexpr (I.op == Op::BitExtract) {
         r[I.dst] = Ops::template bit_extract<I.src2, I.src3>(r[I.src1]);
     } else if constexpr (I.op == Op::ToF64) {

@@ -121,6 +121,10 @@ struct SimdOps<SimdF64> {
     [[gnu::always_inline]] static SimdF64 frcp(SimdF64 a) noexcept { return {_mm256_div_pd(_mm256_set1_pd(1.0), a.v)}; }
     [[gnu::always_inline]] static SimdF64 frsqrt(SimdF64 a) noexcept { return {l01q::quant::fast_rsqrt_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fqroot(SimdF64 a) noexcept { return {_mm256_sqrt_pd(_mm256_sqrt_pd(a.v))}; }
+    [[gnu::always_inline]] static SimdF64 ffloor(SimdF64 a) noexcept { return {_mm256_floor_pd(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fceil(SimdF64 a) noexcept { return {_mm256_ceil_pd(a.v)}; }
+    [[gnu::always_inline]] static SimdF64 fround(SimdF64 a) noexcept { return {_mm256_round_pd(a.v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)}; }
+    [[gnu::always_inline]] static SimdF64 ftrunc(SimdF64 a) noexcept { return {_mm256_round_pd(a.v, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC)}; }
     [[gnu::always_inline]] static SimdF64 fexp_small(SimdF64 a) noexcept { return {l01q::quant::fast_exp_small_v(a.v)}; }
     [[gnu::always_inline]] static SimdF64 fexp_neg_small(SimdF64 a) noexcept { return {l01q::quant::fast_exp_neg_small_v(a.v)}; }
 };

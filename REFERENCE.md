@@ -19,6 +19,13 @@ Every built-in function lowers to branchless straight-line IR (verified via `l01
 | `clamp(x, lo, hi)` | `(T, T, T) -> T` | Clamps `x` to `[lo, hi]` (`min(max(x, lo), hi)`). |
 | `abs(x)` | `(T) -> T` | Two's-complement abs (`i64`/`i32`) or IEEE-754 sign-bit clear (`f64`). |
 | `andnot(mask, x)` | `(T, T) -> T` | Bitwise `(~mask) & x` (`vpandn` on AVX2, `vbic` on ARM64 NEON). |
+| `clz(x)` | `(u64) -> u64` | Count leading zeros (`lzcnt` / ARM `clz`). |
+| `ctz(x)` | `(u64) -> u64` | Count trailing zeros (`tzcnt` / ARM `rbit+clz`). |
+| `popcnt(x)` | `(u64) -> u64` | Population count / Hamming weight (`popcnt`). |
+| `rotl(x, k)` | `(u64, u64) -> u64` | 64-bit rotate left (`k & 63`). |
+| `rotr(x, k)` | `(u64, u64) -> u64` | 64-bit rotate right (`k & 63`). |
+| `bswap(x)` | `(u64) -> u64` | Byte-swap endianness (`bswap` / `rev`). |
+| `mul_hi(a, b)` | `(u64, u64) -> u64` | Upper 64 bits of 128-bit unsigned product `a * b` (for Montgomery math). |
 
 ### 1.2 Math & Quant Intrinsics (`f64` / `SimdF32` / `SimdF64`)
 All math intrinsics use branchless Estrin/Horner polynomials or hardware SIMD instructions with **zero `libm` calls**. Legacy `fast_*` aliases (e.g., `fast_exp`, `fast_sin`) are accepted identically.
@@ -40,16 +47,79 @@ All math intrinsics use branchless Estrin/Horner polynomials or hardware SIMD in
 | `atan2(y, x)` | `fast_atan2(y, x)` | `(f64, f64) -> f64` | Full-quadrant $\operatorname{atan2}(y, x)$ |
 | `erfc(x)` | `fast_erfc(x)` | `(f64) -> f64` | Complementary error function $\operatorname{erfc}(x)$ |
 | `norm_cdf(x)` | `fast_norm_cdf(x)` | `(f64) -> f64` | Standard normal CDF $\Phi(x)$ |
+| `exp2(x)` | `fast_exp2(x)` | `(f64) -> f64` | Base-2 exponential $2^x$ |
+| `log2(x)` | `fast_log2(x)` | `(f64) -> f64` | Base-2 logarithm $\log_2(x)$ |
+| `pow(x, y)` | `fast_pow(x, y)` | `(f64, f64) -> f64` | Power $x^y = e^{y \ln x}$ ($x > 0$) |
+| `tan(x)` | `fast_tan(x)` | `(f64) -> f64` | Tangent $\sin(x)/\cos(x)$ |
+| `asin(x)` | `fast_asin(x)` | `(f64) -> f64` | Arcsine $\frac{\pi}{2} - \arccos(x)$ |
+| `atan(x)` | `fast_atan(x)` | `(f64) -> f64` | Arctangent $\operatorname{atan2}(x, 1)$ |
+| `tanh(x)` | `fast_tanh(x)` | `(f64) -> f64` | Branchless clamped Padé $[5/4]$ $\tanh(x)$ (zero overflow) |
+| `floor(x)` | — | `(f64) -> f64` | Hardware SIMD floor $\lfloor x \rfloor$ |
+| `ceil(x)` | — | `(f64) -> f64` | Hardware SIMD ceiling $\lceil x \rceil$ |
+| `round(x)` | — | `(f64) -> f64` | Hardware SIMD round-to-nearest-even |
+| `trunc(x)` | — | `(f64) -> f64` | Hardware SIMD truncate toward zero |
+| `fract(x)` | — | `(f64) -> f64` | Fractional part $x - \lfloor x \rfloor$ |
+| `lerp(a, b, t)` | `mix(a, b, t)` | `(f64, f64, f64) -> f64` | Linear interpolation $a + (b - a) t$ |
+| `smoothstep(e0, e1, x)` | — | `(f64, f64, f64) -> f64` | Hermite smooth interpolation on $[e_0, e_1]$ |
+| `fma(a, b, c)` | — | `(f64, f64, f64) -> f64` | Fused multiply-add $a \cdot b + c$ |
+| `sign(x)` | — | `(T) -> T` | Branchless sign (`-1`, `0`, or `+1`) |
+| `copysign(x, y)` | — | `(f64, f64) -> f64` | Magnitude of `x` with sign of `y` |
 
 ### 1.3 Compile-Time Vector Helpers
 | Function | Signature | Description |
 | --- | --- | --- |
+| `vec2(x, y)` | `(f64, f64)` | 2D vector value (field access `.x`, `.y`) |
 | `vec3(x, y, z)` | `(f64, f64, f64)` | 3D vector value (field access `.x`, `.y`, `.z`) |
 | `vec4(x, y, z, w)` | `(f64, f64, f64, f64)` | 4D vector value (field access `.x`, `.y`, `.z`, `.w`) |
-| `dot(a, b)` | `(vec3/4, vec3/4) -> f64` | Dot product |
+| `dot(a, b)` | `(vecN, vecN) -> f64` | Dot product (`vec2`, `vec3`, or `vec4`) |
 | `cross(a, b)` | `(vec3, vec3) -> vec3` | 3D cross product |
+| `length(v)` | `(vecN) -> f64` | Euclidean norm $\sqrt{\text{dot}(v, v)}$ |
+| `distance(a, b)` | `(vecN, vecN) -> f64` | Euclidean distance $\|a - b\|$ |
+| `normalize(v)` | `(vecN) -> vecN` | Unit vector $v / \max(\|v\|, 10^{-15})$ |
+| `reflect(i, n)` | `(vecN, vecN) -> vecN` | Reflection $i - 2 \cdot \text{dot}(i, n) \cdot n$ |
+| `project(a, b)` | `(vecN, vecN) -> vecN` | Vector projection of `a` onto `b` |
+| `refract(i, n, eta)` | `(vecN, vecN, f64) -> vecN` | Snell's law refraction (zero on total internal reflection) |
+| `outer(a, b)` | `(vecN, vecN) -> matN` | Outer product $a b^T$ |
 
-### 1.4 Type Conversions & Range Guards
+### 1.4 Fixed-Size Matrices (`mat2`, `mat3`, `mat4`), Quaternions & Animation Transforms
+All matrices, quaternions, and dual quaternions expand completely at compile time into flat virtual registers (zero new IR opcodes; full AVX2 / ARM64 NEON / WASM SIMD128 vectorization). Matrix layout is row-major with `.m00`..`.m33` element access and `.r0`..`.r3` row-vector access (chainable as `m.r1.z`). Dual quaternions expose `.real` and `.dual` (`vec4`, chainable as `d.real.w`).
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `mat2(...)` / `mat3(...)` / `mat4(...)` | `(dim*dim f64)` or `(dim vecN)` | Construct matrix from row-major scalars or row vectors |
+| `mul(M, v)` | `(matN, vecN) -> vecN` | Matrix-vector product |
+| `mul(A, B)` | `(matN, matN) -> matN` | Matrix-matrix product |
+| `transpose(M)` | `(matN) -> matN` | Compile-time register transpose (`0` instructions emitted!) |
+| `trace(M)` | `(matN) -> f64` | Diagonal sum |
+| `det(M)` | `(matN) -> f64` | Exact branchless determinant (`mat2`, `mat3`, `mat4`) |
+| `inverse(M)` | `(matN) -> matN` | Analytical branchless inverse (`mat2`, `mat3`, `mat4`) |
+| `rot2(angle)` | `(f64) -> mat2` | 2D rotation matrix |
+| `rot_x(a)` / `rot_y(a)` / `rot_z(a)` | `(f64) -> mat3` | 3D axis rotation matrices |
+| `translate(v3)` / `translate(tx, ty, tz)` | `-> mat4` | 3D translation matrix |
+| `scale(s)` / `scale(sx, sy)` / `scale(sx, sy, sz)` / `scale(v)` | `-> mat2` or `mat4` | Uniform or non-uniform scale matrix |
+| `shear2(sx, sy)` | `(f64, f64) -> mat2` | 2D shear / skew matrix `[[1, sx], [sy, 1]]` |
+| `shear3(xy, xz, yx, yz, zx, zy)` | `(6 x f64) -> mat3` | 3D shear / skew matrix |
+| `trs(t, q, s)` | `(vec3, vec4, vec3) -> mat4` | Direct Translation-Rotation-Scale composition $T(t) R(q) S(s)$ |
+| `look_at(eye, target, up)` | `(vec3, vec3, vec3) -> mat4` | Right-handed camera view matrix |
+| `perspective(fov_y, aspect, near, far)` | `(4 x f64) -> mat4` | Right-handed perspective projection (`[-1, 1]` NDC) |
+| `ortho(l, r, b, t, near, far)` | `(6 x f64) -> mat4` | Right-handed orthographic projection (`[-1, 1]` NDC) |
+| `qmul(a, b)` | `(vec4, vec4) -> vec4` | Hamilton quaternion product `(x, y, z, w)` |
+| `qconj(q)` | `(vec4) -> vec4` | Quaternion conjugate `(-x, -y, -z, w)` |
+| `qrot(q, v)` | `(vec4, vec3) -> vec3` | Rotate `vec3` by unit quaternion |
+| `qaxis(axis, angle)` | `(vec3, f64) -> vec4` | Unit quaternion from axis (auto-normalized) and angle |
+| `qeuler(rx, ry, rz)` | `(f64, f64, f64) -> vec4` | Unit quaternion from Euler angles ($q_z q_y q_x$) |
+| `nlerp(q1, q2, t)` | `(vec4, vec4, f64) -> vec4` | Branchless shortest-path normalized quaternion blend |
+| `slerp(q1, q2, t)` | `(vec4, vec4, f64) -> vec4` | Exact constant-velocity spherical linear interpolation |
+| `qmat3(q)` / `qmat4(q)` | `(vec4) -> mat3` / `mat4` | Convert unit quaternion to rotation matrix |
+| `qtwist(q, axis)` | `(vec4, vec3) -> vec4` | Swing-twist decomposition: extract twist quaternion around `axis` |
+| `dq(real, dual)` | `(vec4, vec4) -> dq` | Construct dual quaternion from real & dual `vec4` parts |
+| `dq_from_rt(q, t)` | `(vec4, vec3) -> dq` | Construct unit dual quaternion from rotation quat & translation |
+| `dq_mul(a, b)` | `(dq, dq) -> dq` | Dual quaternion rigid transform composition |
+| `dq_norm(d)` | `(dq) -> dq` | Normalize & orthogonalize dual quaternion |
+| `dq_transform(d, p)` | `(dq, vec3) -> vec3` | Transform 3D point by unit dual quaternion |
+| `dq_blend(a, b, t)` | `(dq, dq, f64) -> dq` | Shortest-arc Dual Quaternion Linear Blending (DLB) |
+
+### 1.5 Type Conversions & Range Guards
 | Function | Signature | Description |
 | --- | --- | --- |
 | `f64(x)` | `(int/bool) -> f64` | Convert integer/bool to IEEE-754 `f64` |

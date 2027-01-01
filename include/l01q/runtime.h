@@ -72,6 +72,7 @@ struct RuntimeProgram {
                 ins.op != Op::Jump && ins.op != Op::JumpIfZero) {
                 if (is_float_type(ins.type) || ins.op == Op::ToF64 || ins.op == Op::FDiv ||
                     ins.op == Op::FastExp || ins.op == Op::FastLog || ins.op == Op::FastSqrt ||
+                    ins.op == Op::Floor || ins.op == Op::Ceil || ins.op == Op::Round || ins.op == Op::Trunc ||
                     ins.op == Op::FastErfc || ins.op == Op::FastSin || ins.op == Op::FastCos ||
                     ins.op == Op::FastAcos || ins.op == Op::FastAtan2 ||
                     ins.op == Op::FastNormCdf || ins.op == Op::FastExpm1 || ins.op == Op::FastRcp ||
@@ -205,6 +206,21 @@ struct RuntimeProgram {
                 case Op::FastExpNegSmall: setf(ins.dst, l01q::quant::fast_exp(-f64(ins.src1))); break;
                 case Op::FastLog:         setf(ins.dst, l01q::quant::fast_log(f64(ins.src1))); break;
                 case Op::FastSqrt:        setf(ins.dst, l01q::quant::fast_sqrt(f64(ins.src1))); break;
+                case Op::Floor:           setf(ins.dst, std::floor(f64(ins.src1))); break;
+                case Op::Ceil:            setf(ins.dst, std::ceil(f64(ins.src1))); break;
+                case Op::Round:           setf(ins.dst, std::nearbyint(f64(ins.src1))); break;
+                case Op::Trunc:           setf(ins.dst, std::trunc(f64(ins.src1))); break;
+                case Op::Clz:             r[ins.dst] = static_cast<uint64_t>(std::countl_zero(r[ins.src1])); break;
+                case Op::Ctz:             r[ins.dst] = static_cast<uint64_t>(std::countr_zero(r[ins.src1])); break;
+                case Op::Popcnt:          r[ins.dst] = static_cast<uint64_t>(std::popcount(r[ins.src1])); break;
+                case Op::Rotl:            r[ins.dst] = std::rotl(r[ins.src1], static_cast<int>(r[ins.src2] & 63U)); break;
+                case Op::Rotr:            r[ins.dst] = std::rotr(r[ins.src1], static_cast<int>(r[ins.src2] & 63U)); break;
+                case Op::Bswap:           r[ins.dst] = std::byteswap(r[ins.src1]); break;
+                case Op::MulHi: {
+                    __extension__ using u128 = unsigned __int128;
+                    r[ins.dst] = static_cast<uint64_t>((static_cast<u128>(r[ins.src1]) * static_cast<u128>(r[ins.src2])) >> 64);
+                    break;
+                }
                 case Op::FastErfc:        setf(ins.dst, l01q::quant::fast_erfc(f64(ins.src1))); break;
                 case Op::FastSin: {
 #if L01Q_HAS_QUANT_EXTRA
@@ -372,6 +388,10 @@ struct RuntimeProgram {
                 case Op::FastRcp:         r[ins.dst] = Ops::div(Ops::set1(1.0), r[ins.src1]); break;
                 case Op::FastRsqrt:       r[ins.dst] = Ops::div(Ops::set1(1.0), Ops::fsqrt(r[ins.src1])); break;
                 case Op::FastQroot:       r[ins.dst] = Ops::fsqrt(Ops::fsqrt(r[ins.src1])); break;
+                case Op::Floor:           r[ins.dst] = Ops::ffloor(r[ins.src1]); break;
+                case Op::Ceil:            r[ins.dst] = Ops::fceil(r[ins.src1]); break;
+                case Op::Round:           r[ins.dst] = Ops::fround(r[ins.src1]); break;
+                case Op::Trunc:           r[ins.dst] = Ops::ftrunc(r[ins.src1]); break;
                 default: break;
             }
         }

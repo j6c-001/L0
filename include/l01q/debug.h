@@ -88,6 +88,17 @@ namespace l01q {
         case Op::FastQroot:    return "FAST_QROOT";
         case Op::FastExpSmall:    return "FAST_EXP_SM";
         case Op::FastExpNegSmall: return "FAST_EXP_NSM";
+        case Op::Floor:           return "FLOOR";
+        case Op::Ceil:            return "CEIL";
+        case Op::Round:           return "ROUND";
+        case Op::Trunc:           return "TRUNC";
+        case Op::Clz:             return "CLZ";
+        case Op::Ctz:             return "CTZ";
+        case Op::Popcnt:          return "POPCNT";
+        case Op::Rotl:            return "ROTL";
+        case Op::Rotr:            return "ROTR";
+        case Op::Bswap:           return "BSWAP";
+        case Op::MulHi:           return "MUL_HI";
         case Op::Lut2DEval:       return "LUT2D_EVAL";
         case Op::ToF64:        return "TO_F64";
         case Op::ToU64:        return "TO_U64";
@@ -198,6 +209,14 @@ inline void print_inst(std::ostream& os, std::size_t pc, const Inst& inst) {
         case Op::FastSin:
         case Op::FastCos:
         case Op::FastAcos:
+        case Op::Floor:
+        case Op::Ceil:
+        case Op::Round:
+        case Op::Trunc:
+        case Op::Clz:
+        case Op::Ctz:
+        case Op::Popcnt:
+        case Op::Bswap:
         case Op::ToF64:
         case Op::ToU64:
             os << " r" << inst.dst << " = r" << inst.src1;
@@ -381,7 +400,7 @@ inline std::string emit_cpp(const CompiledIR& ir, std::ostream* os = nullptr) {
             ins.op == Op::Ngt || ins.op == Op::Nge) {
             uses_f64 = true;
         }
-        if (ins.op == Op::MagicDivU64 || ins.op == Op::MagicModU64) {
+        if (ins.op == Op::MagicDivU64 || ins.op == Op::MagicModU64 || ins.op == Op::MulHi) {
             uses_u128 = true;
         }
         if (ins.op == Op::FastExp || ins.op == Op::FastLog || ins.op == Op::FastSqrt ||
@@ -389,7 +408,8 @@ inline std::string emit_cpp(const CompiledIR& ir, std::ostream* os = nullptr) {
             ins.op == Op::FastAcos || ins.op == Op::FastAtan2 ||
             ins.op == Op::FastNormCdf || ins.op == Op::FastExpm1 || ins.op == Op::FastRcp ||
             ins.op == Op::FastRsqrt || ins.op == Op::FastQroot ||
-            ins.op == Op::FastExpSmall || ins.op == Op::FastExpNegSmall) {
+            ins.op == Op::FastExpSmall || ins.op == Op::FastExpNegSmall ||
+            ins.op == Op::Floor || ins.op == Op::Ceil || ins.op == Op::Round || ins.op == Op::Trunc) {
             uses_f64 = true;
             uses_math = true;
         }
@@ -678,6 +698,39 @@ inline std::string emit_cpp(const CompiledIR& ir, std::ostream* os = nullptr) {
                 break;
             case Op::FastRcp:
                 out << "r" << ins.dst << " = u64(1.0 / f64(r" << ins.src1 << "));";
+                break;
+            case Op::Floor:
+                out << "r" << ins.dst << " = u64(std::floor(f64(r" << ins.src1 << ")));";
+                break;
+            case Op::Ceil:
+                out << "r" << ins.dst << " = u64(std::ceil(f64(r" << ins.src1 << ")));";
+                break;
+            case Op::Round:
+                out << "r" << ins.dst << " = u64(std::nearbyint(f64(r" << ins.src1 << ")));";
+                break;
+            case Op::Trunc:
+                out << "r" << ins.dst << " = u64(std::trunc(f64(r" << ins.src1 << ")));";
+                break;
+            case Op::Clz:
+                out << "r" << ins.dst << " = static_cast<uint64_t>(std::countl_zero(r" << ins.src1 << "));";
+                break;
+            case Op::Ctz:
+                out << "r" << ins.dst << " = static_cast<uint64_t>(std::countr_zero(r" << ins.src1 << "));";
+                break;
+            case Op::Popcnt:
+                out << "r" << ins.dst << " = static_cast<uint64_t>(std::popcount(r" << ins.src1 << "));";
+                break;
+            case Op::Rotl:
+                out << "r" << ins.dst << " = std::rotl(r" << ins.src1 << ", static_cast<int>(r" << ins.src2 << " & 63U));";
+                break;
+            case Op::Rotr:
+                out << "r" << ins.dst << " = std::rotr(r" << ins.src1 << ", static_cast<int>(r" << ins.src2 << " & 63U));";
+                break;
+            case Op::Bswap:
+                out << "r" << ins.dst << " = std::byteswap(r" << ins.src1 << ");";
+                break;
+            case Op::MulHi:
+                out << "r" << ins.dst << " = static_cast<uint64_t>((static_cast<u128>(r" << ins.src1 << ") * static_cast<u128>(r" << ins.src2 << ")) >> 64);";
                 break;
             case Op::FastRsqrt:
                 out << "r" << ins.dst << " = u64(1.0 / std::sqrt(f64(r" << ins.src1 << ")));";
