@@ -651,11 +651,12 @@ EXPORT_FN void crowd_step(
                     rp[kRightArm[j] * 3 + 0] = g_state.ra_jx[li]; rp[kRightArm[j] * 3 + 1] = g_state.ra_jy[li]; rp[kRightArm[j] * 3 + 2] = g_state.ra_jz[li];
                 }
 
-                // Re-orient hand/finger child bones cleanly onto the solved wrist -> hand direction
-                // so the 5 articulated fingers wrap forward around the rifle grips instead of dangling downward!
+                // Wrap hand/finger bones cleanly around the rifle foregrip (left) and pistol grip (right)
+                // so fingers visibly curl around the gun at both LOD1 (meta+prox) and LOD0 (all 4 segments)!
                 const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
                 auto place_hand_detail = [&](std::size_t wrist_b, std::size_t hand_b, std::size_t thumb_b, std::size_t tip_b,
-                                             std::size_t meta_start, std::size_t prox_start, std::size_t mid_start, std::size_t dist_start) {
+                                             std::size_t meta_start, std::size_t prox_start, std::size_t mid_start, std::size_t dist_start,
+                                             bool is_left) {
                     const float wx0 = rp[wrist_b * 3 + 0], wy0 = rp[wrist_b * 3 + 1], wz0 = rp[wrist_b * 3 + 2];
                     float hx = rp[hand_b * 3 + 0] - wx0, hy = rp[hand_b * 3 + 1] - wy0, hz = rp[hand_b * 3 + 2] - wz0;
                     const float hl = std::sqrt(hx * hx + hy * hy + hz * hz);
@@ -665,6 +666,7 @@ EXPORT_FN void crowd_step(
                     float sx = -hz, sz = hx;
                     const float sl = std::sqrt(sx * sx + sz * sz);
                     if (sl > 1e-4f) { sx /= sl; sz /= sl; } else { sx = 1.0f; sz = 0.0f; }
+                    const float side_sign = is_left ? 1.0f : -1.0f;
 
                     auto set_b = [&](std::size_t b, float f_off, float s_off, float u_off) {
                         if (b < active_bones) {
@@ -673,18 +675,30 @@ EXPORT_FN void crowd_step(
                             rp[b * 3 + 2] = wz0 + hz * f_off + sz * s_off;
                         }
                     };
-                    set_b(thumb_b, 0.04f,  0.03f, -0.01f);
-                    set_b(tip_b,   0.11f,  0.00f, -0.01f);
+                    // Thumb wraps around the opposite side of the grip/foregrip
+                    set_b(thumb_b, 0.045f, -side_sign * 0.032f, is_left ? 0.025f : 0.015f);
+                    set_b(tip_b,   0.068f,  side_sign * 0.012f, is_left ? 0.018f : -0.018f);
+
                     for (std::size_t f = 0; f < 5; ++f) {
-                        const float s_off = (static_cast<float>(f) - 2.0f) * 0.012f;
-                        set_b(meta_start + f, 0.045f, s_off,  0.000f);
-                        set_b(prox_start + f, 0.075f, s_off, -0.010f);
-                        set_b(mid_start  + f, 0.095f, s_off, -0.025f);
-                        set_b(dist_start + f, 0.105f, s_off, -0.040f);
+                        const float spread = (static_cast<float>(f) - 2.0f) * 0.011f;
+                        if (is_left) {
+                            // Left hand cradles under foregrip and curls UP & IN around barrel
+                            set_b(meta_start + f, 0.042f + spread,  side_sign * 0.010f, -0.012f);
+                            set_b(prox_start + f, 0.062f + spread,  side_sign * 0.028f,  0.012f);
+                            set_b(mid_start  + f, 0.056f + spread,  side_sign * 0.014f,  0.034f);
+                            set_b(dist_start + f, 0.044f + spread, -side_sign * 0.006f,  0.032f);
+                        } else {
+                            // Right hand wraps horizontally around vertical pistol grip (index on trigger)
+                            const float trig = (f == 1) ? 0.016f : 0.0f;
+                            set_b(meta_start + f, 0.040f,  side_sign * 0.014f,  0.008f - static_cast<float>(f) * 0.010f);
+                            set_b(prox_start + f, 0.064f + trig,  side_sign * 0.024f,  0.002f - static_cast<float>(f) * 0.011f);
+                            set_b(mid_start  + f, 0.060f + trig, -side_sign * 0.004f, -0.002f - static_cast<float>(f) * 0.011f);
+                            set_b(dist_start + f, 0.046f, -side_sign * 0.018f, -0.004f - static_cast<float>(f) * 0.011f);
+                        }
                     }
                 };
-                place_hand_detail(20, 21, 22, 23, 48, 53, 68, 73);
-                place_hand_detail(27, 28, 29, 30, 58, 63, 78, 83);
+                place_hand_detail(20, 21, 22, 23, 48, 53, 68, 73, true);
+                place_hand_detail(27, 28, 29, 30, 58, 63, 78, 83, false);
                 // Keep arm twist bones centered on the solved upper/lower arms
                 if (active_bones > 38) {
                     for (int k = 0; k < 3; ++k) {
