@@ -1,5 +1,6 @@
 #include "anim_kernels.h"
 #include "bvh.h"
+#include "rig_128.h"
 
 #include <l01q/bench.h>
 
@@ -207,16 +208,148 @@ int main(int argc, char** argv) {
         });
 
     l01q::compare<200, 10>(
-        "Crowd FK (scalar C++, 1024 chars x 31 joints)",
-        [&](std::size_t) {
-            anim::compute_fk_crowd_scalar(crowd_local, walk_clip.parent, crowd_world_ref);
-            return crowd_world_ref.tx.back();
-        },
         "Crowd FK (L01Q AVX2 f32, 1024 chars x 31 joints)",
         [&](std::size_t) {
             anim::compute_fk_crowd_l01q(crowd_local, walk_clip.parent, crowd_world_l01q);
             return crowd_world_l01q.tx.back();
+        },
+        "Crowd FK (scalar C++, 1024 chars x 31 joints)",
+        [&](std::size_t) {
+            anim::compute_fk_crowd_scalar(crowd_local, walk_clip.parent, crowd_world_ref);
+            return crowd_world_ref.tx.back();
         });
+
+    // 5. High-Density 128-Bone Prefix-LOD Crowd FK & FABRIK IK Benchmarks (<l01q/skeleton.h>)
+    std::cout << "\n=== 128-Bone High-Density Crowd FK, Prefix-LOD & FABRIK IK (1024 chars x 128 bones = 131,072 bones) ===\n";
+    {
+        constexpr int kN = 1024;
+        constexpr std::size_t kB = anim::kRig128Bones;
+        constexpr std::size_t kStride = kN;
+
+        // AoS buffers (1024 characters x 128 bones)
+        std::vector<l01q::skel::Mat4f> aos_loc4(kN * kB), aos_wrd4(kN * kB);
+        std::vector<l01q::skel::Mat3x4f> aos_loc34(kN * kB), aos_wrd34(kN * kB);
+        std::vector<l01q::skel::DualQuatf> aos_loc_dq(kN * kB), aos_wrd_dq(kN * kB);
+
+        // SoA Dual-Quaternion buffers
+        std::vector<float> lrx(kB * kStride), lry(kB * kStride), lrz(kB * kStride), lrw(kB * kStride);
+        std::vector<float> ldx(kB * kStride), ldy(kB * kStride), ldz(kB * kStride), ldw(kB * kStride);
+        std::vector<float> wrx(kB * kStride), wry(kB * kStride), wrz(kB * kStride), wrw(kB * kStride);
+        std::vector<float> wdx(kB * kStride), wdy(kB * kStride), wdz(kB * kStride), wdw(kB * kStride);
+
+        for (int c = 0; c < kN; ++c) {
+            const float phase = 0.03f * static_cast<float>(c);
+            for (std::size_t b = 0; b < kB; ++b) {
+                const float rx = 0.15f * std::sin(phase + 0.1f * static_cast<float>(b));
+                const float ry = 0.10f * std::cos(phase + 0.07f * static_cast<float>(b));
+                const auto t = anim::kRig128.rest_offset[b];
+                const auto dq = anim::make_local_dq(rx, ry, 0.0f, t);
+
+                aos_loc_dq[static_cast<std::size_t>(c) * kB + b] = dq;
+                aos_loc4[static_cast<std::size_t>(c) * kB + b] = l01q::skel::Mat4f::identity();
+                aos_loc4[static_cast<std::size_t>(c) * kB + b].m[3] = t.x;
+                aos_loc4[static_cast<std::size_t>(c) * kB + b].m[7] = t.y;
+                aos_loc4[static_cast<std::size_t>(c) * kB + b].m[11] = t.z;
+                aos_loc34[static_cast<std::size_t>(c) * kB + b] = l01q::skel::Mat3x4f::identity();
+                aos_loc34[static_cast<std::size_t>(c) * kB + b].m[3] = t.x;
+                aos_loc34[static_cast<std::size_t>(c) * kB + b].m[7] = t.y;
+                aos_loc34[static_cast<std::size_t>(c) * kB + b].m[11] = t.z;
+
+                const std::size_t si = b * kStride + static_cast<std::size_t>(c);
+                lrx[si] = dq.r[0]; lry[si] = dq.r[1]; lrz[si] = dq.r[2]; lrw[si] = dq.r[3];
+                ldx[si] = dq.d[0]; ldy[si] = dq.d[1]; ldz[si] = dq.d[2]; ldw[si] = dq.d[3];
+            }
+        }
+
+        const l01q::skel::ConstDualQuatSoA loc_soa{lrx.data(), lry.data(), lrz.data(), lrw.data(), ldx.data(), ldy.data(), ldz.data(), ldw.data(), kStride};
+        const l01q::skel::DualQuatSoA wrd_soa{wrx.data(), wry.data(), wrz.data(), wrw.data(), wdx.data(), wdy.data(), wdz.data(), wdw.data(), kStride};
+        const std::span<const int32_t> par128(anim::kRig128.parents);
+
+        l01q::compare<100, 10>(
+            "128-Bone FK AoS Mat4f (1024 chars)",
+            [&](std::size_t) {
+                for (int c = 0; c < kN; ++c) {
+                    const std::size_t off = static_cast<std::size_t>(c) * kB;
+                    l01q::skel::eval_fk_mat4({aos_loc4.data() + off, kB}, {aos_wrd4.data() + off, kB}, par128);
+                }
+                return aos_wrd4.back().m[3];
+            },
+            "128-Bone FK AoS Mat3x4f (1024 chars)",
+            [&](std::size_t) {
+                for (int c = 0; c < kN; ++c) {
+                    const std::size_t off = static_cast<std::size_t>(c) * kB;
+                    l01q::skel::eval_fk_mat3x4({aos_loc34.data() + off, kB}, {aos_wrd34.data() + off, kB}, par128);
+                }
+                return aos_wrd34.back().m[3];
+            });
+
+        l01q::compare<100, 10>(
+            "128-Bone FK AoS DualQuat (1024 chars)",
+            [&](std::size_t) {
+                for (int c = 0; c < kN; ++c) {
+                    const std::size_t off = static_cast<std::size_t>(c) * kB;
+                    l01q::skel::eval_fk_dq({aos_loc_dq.data() + off, kB}, {aos_wrd_dq.data() + off, kB}, par128);
+                }
+                return aos_wrd_dq.back().d[0];
+            },
+            "128-Bone FK L01Q AVX2 SoA DualQuat (1024 chars)",
+            [&](std::size_t) {
+                l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, kN);
+                return wdx.back();
+            });
+
+        l01q::compare<100, 10>(
+            "128-Bone FK Full LOD0 (1024 x 128 = 131k bones)",
+            [&](std::size_t) {
+                l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, kN);
+                return wdx.back();
+            },
+            "128-Bone FK Prefix-LOD (64@128 + 256@68 + 704@31)",
+            [&](std::size_t) {
+                l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128, 128,  64,   0);
+                l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  68, 256,  64);
+                l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  31, 704, 320);
+                return wdx[30 * kStride + 1023];
+            });
+
+        // Crowd FABRIK IK: 1024 characters x 4-joint limb (4 iterations, independent uneven-terrain targets)
+        constexpr std::size_t kJ = 4;
+        constexpr std::array<float, 3> kLens = {0.43f, 0.42f, 0.14f};
+        std::vector<std::array<l01q::skel::Vec3f, kJ>> aos_ik(kN);
+        std::vector<l01q::skel::Vec3f> aos_tgt(kN);
+        std::vector<float> jx(kJ * kStride), jy(kJ * kStride), jz(kJ * kStride);
+        std::vector<float> tx(kStride), ty(kStride), tz(kStride);
+        for (int c = 0; c < kN; ++c) {
+            const float x0 = static_cast<float>(c % 32) * 1.5f;
+            const float z0 = static_cast<float>(c / 32) * 1.5f;
+            aos_ik[c] = {{{x0, 0.91f, z0}, {x0, 0.48f, z0}, {x0, 0.06f, z0}, {x0, 0.0f, z0 + 0.12f}}};
+            aos_tgt[c] = {x0 + 0.15f * std::sin(static_cast<float>(c)),
+                          0.12f + 0.10f * std::cos(0.3f * static_cast<float>(c)),
+                          z0 + 0.18f};
+            for (std::size_t j = 0; j < kJ; ++j) {
+                jx[j * kStride + static_cast<std::size_t>(c)] = aos_ik[c][j].x;
+                jy[j * kStride + static_cast<std::size_t>(c)] = aos_ik[c][j].y;
+                jz[j * kStride + static_cast<std::size_t>(c)] = aos_ik[c][j].z;
+            }
+            tx[c] = aos_tgt[c].x; ty[c] = aos_tgt[c].y; tz[c] = aos_tgt[c].z;
+        }
+        const l01q::skel::Vec3SoA ik_soa{jx.data(), jy.data(), jz.data(), kStride};
+        const l01q::skel::ConstTargetSoA tgt_soa{tx.data(), ty.data(), tz.data()};
+
+        l01q::compare<200, 10>(
+            "FABRIK IK AoS Scalar (1024 chars x 4 joints x 4 iters)",
+            [&](std::size_t) {
+                for (int c = 0; c < kN; ++c) {
+                    l01q::skel::solve_fabrik(aos_ik[c], kLens, aos_tgt[c], 4);
+                }
+                return aos_ik.back()[3].y;
+            },
+            "FABRIK IK L01Q AVX2 SoA (1024 chars x 4 joints x 4 iters)",
+            [&](std::size_t) {
+                l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(ik_soa, kJ, kLens, tgt_soa, kN, 4);
+                return jy[3 * kStride + 1023];
+            });
+    }
 
     return EXIT_SUCCESS;
 }

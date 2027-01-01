@@ -1,0 +1,384 @@
+// L01Q Crowd Animation 128-Bone FK + Prefix-LOD + FABRIK IK WebAssembly Demo
+#include <l01q/skeleton.h>
+#include "../rig_128.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#define EXPORT_FN extern "C" EMSCRIPTEN_KEEPALIVE
+#else
+#define EXPORT_FN extern "C"
+#endif
+
+namespace {
+
+constexpr int kMaxChars = 1024;
+constexpr std::size_t kBones = anim::kRig128Bones;
+constexpr std::size_t kStride = kMaxChars;
+
+struct CrowdState {
+    // SoA local & world Dual Quaternions [bone * kStride + char]
+    std::vector<float> lrx, lry, lrz, lrw, ldx, ldy, ldz, ldw;
+    std::vector<float> wrx, wry, wrz, wrw, wdx, wdy, wdz, wdw;
+
+    // SoA leg FABRIK buffers (4 joints: Hip, Knee, Ankle, Ball) for Left & Right legs
+    std::vector<float> l_jx, l_jy, l_jz, l_tx, l_ty, l_tz;
+    std::vector<float> r_jx, r_jy, r_jz, r_tx, r_ty, r_tz;
+
+    // Flat world positions for JS renderer: [char * kBones * 3 + bone * 3 + {0,1,2}]
+    std::vector<float> render_pos;
+    // Per-character LOD tier (0, 1, 2) and world anchor (x, z)
+    std::vector<uint8_t> char_lod;
+    std::vector<float> char_x, char_z, char_phase;
+
+    double last_fk_us = 0.0;
+    double last_ik_us = 0.0;
+    int last_bones_eval = 0;
+    int last_lod0 = 0, last_lod1 = 0, last_lod2 = 0;
+    bool initialized = false;
+};
+
+CrowdState g_state;
+std::string g_json_buf;
+
+inline float terrain_height(float x, float z, float amp) noexcept {
+    if (amp <= 1e-4f) return 0.0f;
+    return amp * (0.65f * std::sin(0.32f * x) * std::cos(0.32f * z)
+                + 0.35f * std::sin(0.55f * x + 0.42f * z));
+}
+
+void ensure_init() {
+    if (g_state.initialized) return;
+    const std::size_t n_dq = kBones * kStride;
+    g_state.lrx.assign(n_dq, 0.0f); g_state.lry.assign(n_dq, 0.0f);
+    g_state.lrz.assign(n_dq, 0.0f); g_state.lrw.assign(n_dq, 1.0f);
+    g_state.ldx.assign(n_dq, 0.0f); g_state.ldy.assign(n_dq, 0.0f);
+    g_state.ldz.assign(n_dq, 0.0f); g_state.ldw.assign(n_dq, 0.0f);
+    g_state.wrx.assign(n_dq, 0.0f); g_state.wry.assign(n_dq, 0.0f);
+    g_state.wrz.assign(n_dq, 0.0f); g_state.wrw.assign(n_dq, 1.0f);
+    g_state.wdx.assign(n_dq, 0.0f); g_state.wdy.assign(n_dq, 0.0f);
+    g_state.wdz.assign(n_dq, 0.0f); g_state.wdw.assign(n_dq, 0.0f);
+
+    const std::size_t n_leg = 4 * kStride;
+    g_state.l_jx.assign(n_leg, 0.0f); g_state.l_jy.assign(n_leg, 0.0f); g_state.l_jz.assign(n_leg, 0.0f);
+    g_state.l_tx.assign(kStride, 0.0f); g_state.l_ty.assign(kStride, 0.0f); g_state.l_tz.assign(kStride, 0.0f);
+    g_state.r_jx.assign(n_leg, 0.0f); g_state.r_jy.assign(n_leg, 0.0f); g_state.r_jz.assign(n_leg, 0.0f);
+    g_state.r_tx.assign(kStride, 0.0f); g_state.r_ty.assign(kStride, 0.0f); g_state.r_tz.assign(kStride, 0.0f);
+
+    g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
+    g_state.char_lod.assign(kMaxChars, 0);
+    g_state.char_x.assign(kMaxChars, 0.0f);
+    g_state.char_z.assign(kMaxChars, 0.0f);
+    g_state.char_phase.assign(kMaxChars, 0.0f);
+
+    // Arrange characters in concentric rings so LOD0/LOD1/LOD2 tiers are visually clear
+    // Index 0 = Player at origin (0, 0)
+    g_state.char_x[0] = 0.0f;
+    g_state.char_z[0] = 0.0f;
+    g_state.char_phase[0] = 0.0f;
+    int idx = 1;
+    for (int ring = 1; idx < kMaxChars; ++ring) {
+        const float radius = 1.65f * static_cast<float>(ring);
+        const int count = std::max(6, static_cast<int>(2.0f * 3.14159265f * radius / 1.55f));
+        for (int k = 0; k < count && idx < kMaxChars; ++k) {
+            const float a = (2.0f * 3.14159265f * static_cast<float>(k)) / static_cast<float>(count) + 0.17f * static_cast<float>(ring);
+            g_state.char_x[idx] = radius * std::cos(a);
+            g_state.char_z[idx] = radius * std::sin(a);
+            g_state.char_phase[idx] = 0.73f * static_cast<float>(idx);
+            ++idx;
+        }
+    }
+    g_state.initialized = true;
+}
+
+inline void write_local_bone(int c, std::size_t b, float rx, float ry, float rz, l01q::skel::Vec3f t) noexcept {
+    const auto dq = anim::make_local_dq(rx, ry, rz, t);
+    const std::size_t i = b * kStride + static_cast<std::size_t>(c);
+    g_state.lrx[i] = dq.r[0]; g_state.lry[i] = dq.r[1]; g_state.lrz[i] = dq.r[2]; g_state.lrw[i] = dq.r[3];
+    g_state.ldx[i] = dq.d[0]; g_state.ldy[i] = dq.d[1]; g_state.ldz[i] = dq.d[2]; g_state.ldw[i] = dq.d[3];
+}
+
+} // namespace
+
+EXPORT_FN void crowd_init() {
+    ensure_init();
+}
+
+EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float terrain_amp, float cam_x, float cam_z) {
+    ensure_init();
+    num_chars = std::clamp(num_chars, 1, kMaxChars);
+
+    // 1. Classify LOD buckets (indices are already sorted radially from origin, so near/mid/far are contiguous!)
+    int n_lod0 = num_chars, n_lod1 = 0, n_lod2 = 0;
+    if (use_lod) {
+        n_lod0 = std::min(num_chars, 16);
+        n_lod1 = std::min(num_chars - n_lod0, 80);
+        n_lod2 = num_chars - n_lod0 - n_lod1;
+    }
+    (void)cam_x; (void)cam_z;
+    for (int c = 0; c < num_chars; ++c) {
+        g_state.char_lod[c] = (c < n_lod0) ? 0 : ((c < n_lod0 + n_lod1) ? 1 : 2);
+    }
+
+    // 2. Procedural gait + arm swing + finger curl local poses
+    for (int c = 0; c < num_chars; ++c) {
+        const float ph = t * 4.2f + g_state.char_phase[c];
+        const float s = std::sin(ph);
+        const float cs = std::cos(ph);
+        const float s2 = std::sin(2.0f * ph);
+        const float wx = g_state.char_x[c];
+        const float wz = g_state.char_z[c];
+        const float gy = terrain_height(wx, wz, terrain_amp);
+
+        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+
+        // Root (0): bobbing hips on terrain
+        write_local_bone(c, 0, 0.04f * cs, 0.08f * s, 0.04f * s, {wx, gy + 0.92f + 0.035f * s2, wz});
+        // Spine/Chest/Head (1..6)
+        write_local_bone(c, 1, 0.05f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[1]);
+        write_local_bone(c, 2, 0.04f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[2]);
+        write_local_bone(c, 3, 0.03f, -0.06f * s, 0.0f, anim::kRig128.rest_offset[3]);
+        write_local_bone(c, 4, -0.04f, 0.12f * std::sin(ph * 0.4f), 0.0f, anim::kRig128.rest_offset[4]);
+        write_local_bone(c, 5, 0.02f * s2, 0.08f * cs, 0.0f, anim::kRig128.rest_offset[5]);
+        write_local_bone(c, 6, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[6]);
+
+        // Left Leg (7..11)
+        const float l_hip = 0.55f * s;
+        const float l_knee = std::max(0.05f, -0.85f * cs);
+        write_local_bone(c, 7, l_hip, 0.0f, 0.0f, anim::kRig128.rest_offset[7]);
+        write_local_bone(c, 8, l_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[8]);
+        write_local_bone(c, 9, -0.35f * l_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[9]);
+        write_local_bone(c, 10, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[10]);
+        write_local_bone(c, 11, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[11]);
+
+        // Right Leg (12..16) — opposite phase
+        const float r_hip = -0.55f * s;
+        const float r_knee = std::max(0.05f, 0.85f * cs);
+        write_local_bone(c, 12, r_hip, 0.0f, 0.0f, anim::kRig128.rest_offset[12]);
+        write_local_bone(c, 13, r_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[13]);
+        write_local_bone(c, 14, -0.35f * r_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[14]);
+        write_local_bone(c, 15, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[15]);
+        write_local_bone(c, 16, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[16]);
+
+        // Left Arm (17..23) — counter-swinging
+        write_local_bone(c, 17, 0.0f, 0.0f,  0.12f, anim::kRig128.rest_offset[17]);
+        write_local_bone(c, 18, -0.48f * s, 0.0f, 1.15f, anim::kRig128.rest_offset[18]);
+        write_local_bone(c, 19, -0.35f - 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[19]);
+        for (std::size_t b = 20; b <= 23; ++b) write_local_bone(c, b, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[b]);
+
+        // Right Arm (24..30)
+        write_local_bone(c, 24, 0.0f, 0.0f, -0.12f, anim::kRig128.rest_offset[24]);
+        write_local_bone(c, 25,  0.48f * s, 0.0f, -1.15f, anim::kRig128.rest_offset[25]);
+        write_local_bone(c, 26, -0.35f + 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[26]);
+        for (std::size_t b = 27; b <= 30; ++b) write_local_bone(c, b, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[b]);
+
+        // LOD1 + LOD0 detail bones (31..active_bones-1)
+        const float curl = 0.25f + 0.20f * s;
+        for (std::size_t b = 31; b < active_bones; ++b) {
+            const float rz = (b >= 48 && b < 88) ? ((b < 58 || (b >= 68 && b < 78)) ? curl : -curl) : 0.0f;
+            write_local_bone(c, b, 0.0f, 0.0f, rz, anim::kRig128.rest_offset[b]);
+        }
+    }
+
+    // 3. Timed L01Q SIMD128 Crowd FK (Prefix-LOD or Full 128-bone)
+    const l01q::skel::ConstDualQuatSoA loc_soa{
+        g_state.lrx.data(), g_state.lry.data(), g_state.lrz.data(), g_state.lrw.data(),
+        g_state.ldx.data(), g_state.ldy.data(), g_state.ldz.data(), g_state.ldw.data(), kStride};
+    const l01q::skel::DualQuatSoA wrd_soa{
+        g_state.wrx.data(), g_state.wry.data(), g_state.wrz.data(), g_state.wrw.data(),
+        g_state.wdx.data(), g_state.wdy.data(), g_state.wdz.data(), g_state.wdw.data(), kStride};
+    const std::span<const int32_t> par128(anim::kRig128.parents);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    if (use_lod) {
+        if (n_lod0 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128, 128, n_lod0, 0);
+        if (n_lod1 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  68, n_lod1, n_lod0);
+        if (n_lod2 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  31, n_lod2, n_lod0 + n_lod1);
+        g_state.last_bones_eval = n_lod0 * 128 + n_lod1 * 68 + n_lod2 * 31;
+    } else {
+        l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, num_chars);
+        g_state.last_bones_eval = num_chars * 128;
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    g_state.last_fk_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+    g_state.last_lod0 = n_lod0; g_state.last_lod1 = n_lod1; g_state.last_lod2 = n_lod2;
+
+    // 4. Extract world positions for JS renderer
+    for (int c = 0; c < num_chars; ++c) {
+        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+        float* dst = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+        for (std::size_t b = 0; b < active_bones; ++b) {
+            const std::size_t si = b * kStride + static_cast<std::size_t>(c);
+            l01q::skel::DualQuatf q{
+                {g_state.wrx[si], g_state.wry[si], g_state.wrz[si], g_state.wrw[si]},
+                {g_state.wdx[si], g_state.wdy[si], g_state.wdz[si], g_state.wdw[si]}
+            };
+            const auto p = anim::dq_translation(q);
+            dst[b * 3 + 0] = p.x;
+            dst[b * 3 + 1] = p.y;
+            dst[b * 3 + 2] = p.z;
+        }
+    }
+
+    // 5. Optional Crowd SIMD128 FABRIK Foot Placement IK on uneven terrain
+    g_state.last_ik_us = 0.0;
+    if (use_ik) {
+        const int ik_chars = use_lod ? (n_lod0 + n_lod1) : num_chars;
+        if (ik_chars > 0) {
+            constexpr std::array<std::size_t, 4> kLeftIdx  = {7, 8, 9, 10};
+            constexpr std::array<std::size_t, 4> kRightIdx = {12, 13, 14, 15};
+            constexpr std::array<float, 3> kLegLens = {0.43f, 0.42f, 0.134f};
+
+            for (int c = 0; c < ik_chars; ++c) {
+                const float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+                for (std::size_t j = 0; j < 4; ++j) {
+                    const std::size_t li = j * kStride + static_cast<std::size_t>(c);
+                    g_state.l_jx[li] = rp[kLeftIdx[j] * 3 + 0];
+                    g_state.l_jy[li] = rp[kLeftIdx[j] * 3 + 1];
+                    g_state.l_jz[li] = rp[kLeftIdx[j] * 3 + 2];
+                    g_state.r_jx[li] = rp[kRightIdx[j] * 3 + 0];
+                    g_state.r_jy[li] = rp[kRightIdx[j] * 3 + 1];
+                    g_state.r_jz[li] = rp[kRightIdx[j] * 3 + 2];
+                }
+                // Plant each character's feet independently onto the rolling terrain heightfield
+                const float lx = rp[10 * 3 + 0], lz = rp[10 * 3 + 2];
+                const float ly_fk = rp[10 * 3 + 1];
+                const float l_ground = terrain_height(lx, lz, terrain_amp);
+                g_state.l_tx[c] = lx; g_state.l_tz[c] = lz;
+                g_state.l_ty[c] = std::max(ly_fk, l_ground + 0.02f);
+
+                const float rx = rp[15 * 3 + 0], rz = rp[15 * 3 + 2];
+                const float ry_fk = rp[15 * 3 + 1];
+                const float r_ground = terrain_height(rx, rz, terrain_amp);
+                g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
+                g_state.r_ty[c] = std::max(ry_fk, r_ground + 0.02f);
+            }
+
+            const l01q::skel::Vec3SoA l_soa{g_state.l_jx.data(), g_state.l_jy.data(), g_state.l_jz.data(), kStride};
+            const l01q::skel::Vec3SoA r_soa{g_state.r_jx.data(), g_state.r_jy.data(), g_state.r_jz.data(), kStride};
+            const l01q::skel::ConstTargetSoA l_tgt{g_state.l_tx.data(), g_state.l_ty.data(), g_state.l_tz.data()};
+            const l01q::skel::ConstTargetSoA r_tgt{g_state.r_tx.data(), g_state.r_ty.data(), g_state.r_tz.data()};
+
+            const auto ik0 = std::chrono::steady_clock::now();
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(l_soa, 4, kLegLens, l_tgt, ik_chars, 4);
+            l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(r_soa, 4, kLegLens, r_tgt, ik_chars, 4);
+            const auto ik1 = std::chrono::steady_clock::now();
+            g_state.last_ik_us = std::chrono::duration<double, std::micro>(ik1 - ik0).count();
+
+            // Write solved leg joint positions back for rendering
+            for (int c = 0; c < ik_chars; ++c) {
+                float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+                for (std::size_t j = 1; j < 4; ++j) {
+                    const std::size_t li = j * kStride + static_cast<std::size_t>(c);
+                    rp[kLeftIdx[j] * 3 + 0] = g_state.l_jx[li];
+                    rp[kLeftIdx[j] * 3 + 1] = g_state.l_jy[li];
+                    rp[kLeftIdx[j] * 3 + 2] = g_state.l_jz[li];
+                    rp[kRightIdx[j] * 3 + 0] = g_state.r_jx[li];
+                    rp[kRightIdx[j] * 3 + 1] = g_state.r_jy[li];
+                    rp[kRightIdx[j] * 3 + 2] = g_state.r_jz[li];
+                }
+            }
+        }
+    }
+}
+
+EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
+EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
+EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
+
+EXPORT_FN const char* crowd_stats_json() {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+        "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
+        g_state.last_fk_us, g_state.last_ik_us, g_state.last_bones_eval,
+        g_state.last_lod0, g_state.last_lod1, g_state.last_lod2);
+    g_json_buf = buf;
+    return g_json_buf.c_str();
+}
+
+EXPORT_FN const char* crowd_run_benchmark(int num_chars) {
+    ensure_init();
+    num_chars = std::clamp(num_chars, 8, kMaxChars);
+    constexpr int kIters = 12;
+    const std::span<const int32_t> par128(anim::kRig128.parents);
+
+    // Prepare AoS DualQuat copy
+    std::vector<l01q::skel::DualQuatf> aos_loc(static_cast<std::size_t>(num_chars) * kBones);
+    std::vector<l01q::skel::DualQuatf> aos_wrd(static_cast<std::size_t>(num_chars) * kBones);
+    for (int c = 0; c < num_chars; ++c) {
+        for (std::size_t b = 0; b < kBones; ++b) {
+            const std::size_t si = b * kStride + static_cast<std::size_t>(c);
+            aos_loc[static_cast<std::size_t>(c) * kBones + b] = {
+                {g_state.lrx[si], g_state.lry[si], g_state.lrz[si], g_state.lrw[si]},
+                {g_state.ldx[si], g_state.ldy[si], g_state.ldz[si], g_state.ldw[si]}
+            };
+        }
+    }
+
+    const l01q::skel::ConstDualQuatSoA loc_soa{
+        g_state.lrx.data(), g_state.lry.data(), g_state.lrz.data(), g_state.lrw.data(),
+        g_state.ldx.data(), g_state.ldy.data(), g_state.ldz.data(), g_state.ldw.data(), kStride};
+    const l01q::skel::DualQuatSoA wrd_soa{
+        g_state.wrx.data(), g_state.wry.data(), g_state.wrz.data(), g_state.wrw.data(),
+        g_state.wdx.data(), g_state.wdy.data(), g_state.wdz.data(), g_state.wdw.data(), kStride};
+
+    auto bench_us = [&](auto&& fn) -> double {
+        fn(); // warmup
+        const auto s = std::chrono::steady_clock::now();
+        for (int i = 0; i < kIters; ++i) fn();
+        const auto e = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::micro>(e - s).count() / static_cast<double>(kIters);
+    };
+
+    const double fk_aos_us = bench_us([&] {
+        for (int c = 0; c < num_chars; ++c) {
+            const std::size_t off = static_cast<std::size_t>(c) * kBones;
+            l01q::skel::eval_fk_dq({aos_loc.data() + off, kBones}, {aos_wrd.data() + off, kBones}, par128);
+        }
+    });
+    const double fk_simd_us = bench_us([&] {
+        l01q::skel::eval_fk_dq_crowd<l01q::SimdF32>(loc_soa, wrd_soa, par128, num_chars);
+    });
+    const int n0 = std::min(num_chars, 16);
+    const int n1 = std::min(num_chars - n0, 80);
+    const int n2 = num_chars - n0 - n1;
+    const double fk_lod_us = bench_us([&] {
+        if (n0 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128, 128, n0, 0);
+        if (n1 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  68, n1, n0);
+        if (n2 > 0) l01q::skel::eval_fk_dq_crowd_lod<l01q::SimdF32>(loc_soa, wrd_soa, par128,  31, n2, n0 + n1);
+    });
+
+    // FABRIK benchmark (1 leg x 4 joints x 4 iters per char)
+    constexpr std::array<float, 3> kLegLens = {0.43f, 0.42f, 0.134f};
+    std::vector<std::array<l01q::skel::Vec3f, 4>> aos_ik(static_cast<std::size_t>(num_chars));
+    std::vector<l01q::skel::Vec3f> aos_tgt(static_cast<std::size_t>(num_chars));
+    for (int c = 0; c < num_chars; ++c) {
+        aos_ik[c] = {{{0, 0.9f, 0}, {0, 0.47f, 0}, {0, 0.05f, 0}, {0, 0.0f, 0.12f}}};
+        aos_tgt[c] = {0.1f, 0.15f, 0.15f};
+    }
+    const l01q::skel::Vec3SoA l_soa{g_state.l_jx.data(), g_state.l_jy.data(), g_state.l_jz.data(), kStride};
+    const l01q::skel::ConstTargetSoA l_tgt{g_state.l_tx.data(), g_state.l_ty.data(), g_state.l_tz.data()};
+
+    const double ik_aos_us = bench_us([&] {
+        for (int c = 0; c < num_chars; ++c) l01q::skel::solve_fabrik(aos_ik[c], kLegLens, aos_tgt[c], 4);
+    });
+    const double ik_simd_us = bench_us([&] {
+        l01q::skel::solve_fabrik_crowd<l01q::SimdF32>(l_soa, 4, kLegLens, l_tgt, num_chars, 4);
+    });
+
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+        "{\"chars\":%d,\"bones_full\":%d,\"fk_aos_us\":%.1f,\"fk_simd_us\":%.1f,\"fk_lod_us\":%.1f,"
+        "\"ik_aos_us\":%.1f,\"ik_simd_us\":%.1f}",
+        num_chars, num_chars * 128, fk_aos_us, fk_simd_us, fk_lod_us, ik_aos_us, ik_simd_us);
+    g_json_buf = buf;
+    return g_json_buf.c_str();
+}

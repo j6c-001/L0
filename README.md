@@ -5,7 +5,7 @@ Header-only C++23 compiler and low-latency toolkit. You write small kernels in a
 If you just want to poke at it in a browser first, the WebAssembly builds are live here:
 https://j6c-001.github.io/L01Q/
 
-That page has the interactive L01Q Studio, the live [Formal Throughput Benchmarks](https://j6c-001.github.io/L01Q/benchmarks/) suite (WASM SIMD128 + Native AVX2 PMU reference), plus real-time demos compiled with Emscripten + WASM SIMD128 (ITCH Pipeline, Game of Life, Audio Viz, Fractal Viz, Trench Runner 3D SDF raymarcher, and Horde Survivor).
+That page has the interactive L01Q Studio, the live [Formal Throughput Benchmarks](https://j6c-001.github.io/L01Q/benchmarks/) suite (WASM SIMD128 + Native AVX2 PMU reference), the [128-Bone Crowd Animation](https://j6c-001.github.io/L01Q/crowd_anim/) 3D visualizer (SIMD128 Dual-Quat FK + Prefix-LOD + FABRIK IK), plus real-time demos compiled with Emscripten + WASM SIMD128 (ITCH Pipeline, Game of Life, Audio Viz, Fractal Viz, Trench Runner 3D SDF raymarcher, and Horde Survivor).
 
 ## Why I built it
 
