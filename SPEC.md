@@ -2,6 +2,8 @@
 
 **L01Q** is a minimal, deterministic, `consteval`-compiled systems language embedded inside C++23. It compiles at C++ compile time—with no external toolchain—into straight-line, branchless native machine code.
 
+For the full user-facing API & intrinsics cheat-sheet, see [REFERENCE.md](REFERENCE.md).
+
 ---
 
 ## 1. Core Language Guarantees

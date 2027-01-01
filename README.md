@@ -101,7 +101,7 @@ To rebuild the static WebAssembly demos in `docs/` (needs Emscripten `em++`):
 ./scripts/build_all_wasm.sh docs
 ```
 
-More details on the native OpenGL games, audio visualizer, BVH skeletal animation crowd demo, and REPL are in `examples/README.md`.
+More details on the native OpenGL games, audio visualizer, BVH skeletal animation crowd demo, and REPL are in [examples/README.md](examples/README.md). For the full list of built-in functions, SIMD batch APIs, and systems primitives, see [REFERENCE.md](REFERENCE.md) (and [SPEC.md](SPEC.md) for the formal grammar).
 
 ## Notes on rough edges I hit
 
