@@ -27,7 +27,7 @@ em++ -O3 -msimd128 -std=c++23 -fwasm-exceptions -fconstexpr-steps=16777216 \
     -s ENVIRONMENT='web,node' \
     -s STACK_SIZE=1048576 \
     -s ALLOW_MEMORY_GROWTH=1 \
-    -s EXPORTED_FUNCTIONS='["_crowd_init","_crowd_step","_crowd_positions_ptr","_crowd_rifles_ptr","_crowd_hand_targets_ptr","_crowd_aim_target_ptr","_crowd_hero_pos_ptr","_crowd_parents_ptr","_crowd_lods_ptr","_crowd_stats_json","_crowd_run_benchmark"]' \
+    -s EXPORTED_FUNCTIONS='["_crowd_init","_crowd_step","_crowd_positions_ptr","_crowd_rifles_ptr","_crowd_hand_targets_ptr","_crowd_aiming_ptr","_crowd_aim_target_ptr","_crowd_hero_pos_ptr","_crowd_parents_ptr","_crowd_lods_ptr","_crowd_stats_json","_crowd_run_benchmark"]' \
     -s EXPORTED_RUNTIME_METHODS='["ccall","HEAPF32","HEAP32","HEAPU8"]' \
     -o "${OUT_DIR}/crowd_anim.js"
 

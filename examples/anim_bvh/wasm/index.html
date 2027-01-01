@@ -395,8 +395,8 @@ createCrowdAnimModule().then(M => {
       ctx.stroke();
     }
 
-    // Highlight 4-limb IK chains (legs + two-handed aiming arms)
-    const ikVis = Math.min(nChars, useLod ? 96 : nChars);
+    // Highlight 4-limb IK chains (exact LOD0+LOD1 count solved by WASM — never stale!)
+    const ikVis = useLod ? (st.lod0 + st.lod1) : nChars;
     ctx.strokeStyle = useIk ? '#34d399' : '#f87171';
     ctx.lineWidth = dist < 8 ? 2.8 : 1.9;
     ctx.beginPath();
@@ -444,16 +444,18 @@ createCrowdAnimModule().then(M => {
         }
       }
 
-      // Moving / draggable aim target orb + laser sight lines from first 12 characters
+      // Moving / draggable aim target orb + laser sight lines ONLY for characters whose target is inside their ±55° front cone!
       const atOff = M._crowd_aim_target_ptr() >> 2;
+      const aimOff = M._crowd_aiming_ptr();
       const atx = heapF[atOff], aty = heapF[atOff + 1], atz = heapF[atOff + 2];
       const pt = proj(atx, aty, atz);
       lastOrbScreen = pt;
       if (pt) {
-        ctx.strokeStyle = 'rgba(249,115,22,0.28)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(249,115,22,0.38)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        for (let c = 0; c < Math.min(ikVis, 12); ++c) {
+        for (let c = 0; c < Math.min(ikVis, 32); ++c) {
+          if (!heapU[aimOff + c]) continue;
           const rb = rfOff + c * 6;
           const pm = proj(heapF[rb + 3], heapF[rb + 4], heapF[rb + 5]);
           if (pm) { ctx.moveTo(pm[0], pm[1]); ctx.lineTo(pt[0], pt[1]); }

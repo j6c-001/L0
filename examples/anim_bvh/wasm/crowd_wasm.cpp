@@ -37,10 +37,10 @@ struct CrowdState {
 
     // Flat world positions for JS renderer: [char * kBones * 3 + bone * 3 + {0,1,2}]
     std::vector<float> render_pos;
-    // Per-character rifle endpoints for rendering: [char * 6] = {butt_x,y,z, muzzle_x,y,z}
+    // Per-character rifle endpoints [char * 6] = {butt_xyz, muzzle_xyz}, hand targets [char * 6], and aim_active [char]
     std::vector<float> rifle_pos;
-    // Per-character hand IK targets for rendering: [char * 6] = {l_hand_tgt_xyz, r_hand_tgt_xyz}
     std::vector<float> hand_tgt_pos;
+    std::vector<uint8_t> char_aiming;
     // Moving 3D aim target orb [3] & Hero (character 0) world pelvis pos [3]
     float aim_target[3]{0.0f, 1.8f, 4.0f};
     float hero_pos[3]{0.0f, 0.9f, 0.0f};
@@ -94,6 +94,7 @@ void ensure_init() {
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
     g_state.hand_tgt_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
+    g_state.char_aiming.assign(kMaxChars, 0);
     g_state.char_lod.assign(kMaxChars, 0);
     g_state.slot_to_char.assign(kMaxChars, 0);
     g_state.char_radius.assign(kMaxChars, 0.0f);
@@ -204,12 +205,10 @@ EXPORT_FN void crowd_step(
         const float wx = rad * std::cos(theta);
         const float wz = rad * std::sin(theta);
 
-        // Tangent heading vector (velocity direction) — when Aim IK is ON, torso faces the moving target!
+        // Character always faces its natural forward walking/patrol heading (no unnatural 180-deg spine snapping!)
         const float vx = -std::sin(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
         const float vz =  std::cos(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
-        const float walk_yaw = std::atan2(vx, vz);
-        const float aim_yaw  = std::atan2(g_state.aim_target[0] - wx, g_state.aim_target[2] - wz);
-        const float heading_yaw = use_ik ? aim_yaw : walk_yaw;
+        const float heading_yaw = std::atan2(vx, vz);
 
         // Stride cycle synchronized to actual walking speed, or calm breathing in Idle
         const float gait_amp = is_walking ? 1.0f : 0.0f;
@@ -363,13 +362,42 @@ EXPORT_FN void crowd_step(
                 g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
                 g_state.r_ty[c] = r_ground + 0.02f + r_lift;
 
-                // B) Two-handed rifle aiming: stock at right shoulder, R hand on pistol grip, L hand on foregrip
+                // B) Constrained front-cone two-handed rifle aiming (±55 deg yaw, ±35 deg pitch around character forward!)
                 const float shx = rp[25 * 3 + 0], shy = rp[25 * 3 + 1], shz = rp[25 * 3 + 2];
                 const float lshx = rp[18 * 3 + 0], lshy = rp[18 * 3 + 1], lshz = rp[18 * 3 + 2];
-                float adx = atx - shx, ady = aty - shy, adz = atz - shz;
-                const float alen = std::sqrt(adx * adx + ady * ady + adz * adz);
-                const float ainv = (alen > 1e-4f) ? (1.0f / alen) : 0.0f;
-                adx *= ainv; ady *= ainv; adz *= ainv;
+
+                // Compute character's true forward vector in XZ from heading_yaw
+                const float rad_c = g_state.char_radius[id];
+                const float spd_c = g_state.char_speed[id];
+                const float th_c  = g_state.char_angle0[id] + (spd_c / std::max(rad_c, 0.5f)) * wt;
+                const float fx_c  = -std::sin(th_c) * (spd_c >= 0.0f ? 1.0f : -1.0f);
+                const float fz_c  =  std::cos(th_c) * (spd_c >= 0.0f ? 1.0f : -1.0f);
+                const float fwd_yaw = std::atan2(fx_c, fz_c);
+
+                // Vector from chest/shoulder to aim target
+                const float tdx = atx - shx, tdy = aty - shy, tdz = atz - shz;
+                const float horiz = std::sqrt(tdx * tdx + tdz * tdz);
+                const float tgt_yaw = std::atan2(tdx, tdz);
+                float dyaw = tgt_yaw - fwd_yaw;
+                while (dyaw >  3.14159265f) dyaw -= 6.28318530f;
+                while (dyaw < -3.14159265f) dyaw += 6.28318530f;
+
+                constexpr float kMaxYaw = 0.96f;   // ~55 deg front cone half-angle
+                constexpr float kMaxPitch = 0.62f; // ~35 deg vertical pitch limit
+                const bool in_front_cone = (std::fabs(dyaw) <= kMaxYaw) && (horiz > 0.35f);
+                g_state.char_aiming[c] = in_front_cone ? 1 : 0;
+
+                float aim_yaw_final = fwd_yaw;
+                float aim_pitch_final = -0.18f; // Natural forward low-ready stance when target is behind/out of cone
+                if (in_front_cone) {
+                    aim_yaw_final = fwd_yaw + dyaw;
+                    aim_pitch_final = std::clamp(std::atan2(tdy, std::max(horiz, 0.1f)), -kMaxPitch, kMaxPitch);
+                }
+
+                const float cp = std::cos(aim_pitch_final);
+                const float adx = std::sin(aim_yaw_final) * cp;
+                const float ady = std::sin(aim_pitch_final);
+                const float adz = std::cos(aim_yaw_final) * cp;
 
                 // Rifle stock tucked into right shoulder pocket (slightly inward toward collarbone for natural two-hand reach)
                 const float bx = 0.72f * shx + 0.28f * lshx + adx * 0.04f;
@@ -431,8 +459,6 @@ EXPORT_FN void crowd_step(
             // Write solved leg + arm joint positions back, and keep hand/finger detail bones attached to solved wrists!
             for (int c = 0; c < ik_chars; ++c) {
                 float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
-                const float old_lw_x = rp[20 * 3 + 0], old_lw_y = rp[20 * 3 + 1], old_lw_z = rp[20 * 3 + 2];
-                const float old_rw_x = rp[27 * 3 + 0], old_rw_y = rp[27 * 3 + 1], old_rw_z = rp[27 * 3 + 2];
 
                 for (std::size_t j = 1; j < 4; ++j) {
                     const std::size_t li = j * kStride + static_cast<std::size_t>(c);
@@ -442,19 +468,40 @@ EXPORT_FN void crowd_step(
                     rp[kRightArm[j] * 3 + 0] = g_state.ra_jx[li]; rp[kRightArm[j] * 3 + 1] = g_state.ra_jy[li]; rp[kRightArm[j] * 3 + 2] = g_state.ra_jz[li];
                 }
 
-                // Shift left/right hand child bones (thumb/fingers) to follow the solved wrists
-                const float dlx = rp[20 * 3 + 0] - old_lw_x, dly = rp[20 * 3 + 1] - old_lw_y, dlz = rp[20 * 3 + 2] - old_lw_z;
-                const float drx = rp[27 * 3 + 0] - old_rw_x, dry = rp[27 * 3 + 1] - old_rw_y, drz = rp[27 * 3 + 2] - old_rw_z;
+                // Re-orient hand/finger child bones cleanly onto the solved wrist -> hand direction
+                // so the 5 articulated fingers wrap forward around the rifle grips instead of dangling downward!
                 const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
-                auto shift_bone = [&](std::size_t b, float dx, float dy, float dz) {
-                    if (b < active_bones) { rp[b * 3 + 0] += dx; rp[b * 3 + 1] += dy; rp[b * 3 + 2] += dz; }
+                auto place_hand_detail = [&](std::size_t wrist_b, std::size_t hand_b, std::size_t thumb_b, std::size_t tip_b,
+                                             std::size_t meta_start, std::size_t prox_start, std::size_t mid_start, std::size_t dist_start) {
+                    const float wx0 = rp[wrist_b * 3 + 0], wy0 = rp[wrist_b * 3 + 1], wz0 = rp[wrist_b * 3 + 2];
+                    float hx = rp[hand_b * 3 + 0] - wx0, hy = rp[hand_b * 3 + 1] - wy0, hz = rp[hand_b * 3 + 2] - wz0;
+                    const float hl = std::sqrt(hx * hx + hy * hy + hz * hz);
+                    const float hinv = (hl > 1e-4f) ? (1.0f / hl) : 1.0f;
+                    hx *= hinv; hy *= hinv; hz *= hinv;
+                    // Side axis perpendicular to hand dir and +Y
+                    float sx = -hz, sz = hx;
+                    const float sl = std::sqrt(sx * sx + sz * sz);
+                    if (sl > 1e-4f) { sx /= sl; sz /= sl; } else { sx = 1.0f; sz = 0.0f; }
+
+                    auto set_b = [&](std::size_t b, float f_off, float s_off, float u_off) {
+                        if (b < active_bones) {
+                            rp[b * 3 + 0] = wx0 + hx * f_off + sx * s_off;
+                            rp[b * 3 + 1] = wy0 + hy * f_off + u_off;
+                            rp[b * 3 + 2] = wz0 + hz * f_off + sz * s_off;
+                        }
+                    };
+                    set_b(thumb_b, 0.04f,  0.03f, -0.01f);
+                    set_b(tip_b,   0.11f,  0.00f, -0.01f);
+                    for (std::size_t f = 0; f < 5; ++f) {
+                        const float s_off = (static_cast<float>(f) - 2.0f) * 0.012f;
+                        set_b(meta_start + f, 0.045f, s_off,  0.000f);
+                        set_b(prox_start + f, 0.075f, s_off, -0.010f);
+                        set_b(mid_start  + f, 0.095f, s_off, -0.025f);
+                        set_b(dist_start + f, 0.105f, s_off, -0.040f);
+                    }
                 };
-                shift_bone(22, dlx, dly, dlz); shift_bone(23, dlx, dly, dlz);
-                shift_bone(29, drx, dry, drz); shift_bone(30, drx, dry, drz);
-                for (std::size_t b = 48; b <= 57; ++b) shift_bone(b, dlx, dly, dlz);
-                for (std::size_t b = 58; b <= 67; ++b) shift_bone(b, drx, dry, drz);
-                for (std::size_t b = 68; b <= 77; ++b) shift_bone(b, dlx, dly, dlz);
-                for (std::size_t b = 78; b <= 87; ++b) shift_bone(b, drx, dry, drz);
+                place_hand_detail(20, 21, 22, 23, 48, 53, 68, 73);
+                place_hand_detail(27, 28, 29, 30, 58, 63, 78, 83);
                 // Keep arm twist bones centered on the solved upper/lower arms
                 if (active_bones > 38) {
                     for (int k = 0; k < 3; ++k) {
@@ -472,6 +519,7 @@ EXPORT_FN void crowd_step(
 EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
 EXPORT_FN float* crowd_rifles_ptr() { return g_state.rifle_pos.data(); }
 EXPORT_FN float* crowd_hand_targets_ptr() { return g_state.hand_tgt_pos.data(); }
+EXPORT_FN const uint8_t* crowd_aiming_ptr() { return g_state.char_aiming.data(); }
 EXPORT_FN float* crowd_aim_target_ptr() { return g_state.aim_target; }
 EXPORT_FN float* crowd_hero_pos_ptr() { return g_state.hero_pos; }
 EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
