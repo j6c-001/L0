@@ -41,11 +41,16 @@ struct CrowdState {
     std::vector<float> rifle_pos;
     // Per-character hand IK targets for rendering: [char * 6] = {l_hand_tgt_xyz, r_hand_tgt_xyz}
     std::vector<float> hand_tgt_pos;
-    // Moving 3D aim target orb [3]
+    // Moving 3D aim target orb [3] & Hero (character 0) world pelvis pos [3]
     float aim_target[3]{0.0f, 1.8f, 4.0f};
-    // Per-character LOD tier (0, 1, 2) and orbit parameters (radius, base_angle, speed)
+    float hero_pos[3]{0.0f, 0.9f, 0.0f};
+    // Per-slot LOD tier (0, 1, 2), slot->char mapping, and orbit parameters
     std::vector<uint8_t> char_lod;
+    std::vector<int> slot_to_char;
     std::vector<float> char_radius, char_angle0, char_speed, char_phase;
+    // Accumulated locomotion time (freezes cleanly when switched to Idle!)
+    float walk_time = 0.0f;
+    float last_t = 0.0f;
 
     double last_fk_us = 0.0;
     double last_ik_us = 0.0;
@@ -90,6 +95,7 @@ void ensure_init() {
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
     g_state.hand_tgt_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
     g_state.char_lod.assign(kMaxChars, 0);
+    g_state.slot_to_char.assign(kMaxChars, 0);
     g_state.char_radius.assign(kMaxChars, 0.0f);
     g_state.char_angle0.assign(kMaxChars, 0.0f);
     g_state.char_speed.assign(kMaxChars, 1.35f);
@@ -131,35 +137,73 @@ EXPORT_FN void crowd_init() {
     ensure_init();
 }
 
-EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float terrain_amp, float cam_x, float cam_z) {
+EXPORT_FN void crowd_step(
+    float t, int num_chars, int use_lod, int use_ik, int is_walking, int cam_lod,
+    float terrain_amp, float cam_x, float cam_z,
+    int manual_aim, float aim_x, float aim_y, float aim_z) {
     ensure_init();
     num_chars = std::clamp(num_chars, 1, kMaxChars);
 
-    // 1. Classify LOD buckets (indices are already sorted radially from origin, so near/mid/far are contiguous!)
-    int n_lod0 = num_chars, n_lod1 = 0, n_lod2 = 0;
-    if (use_lod) {
-        n_lod0 = std::min(num_chars, 16);
-        n_lod1 = std::min(num_chars - n_lod0, 80);
-        n_lod2 = num_chars - n_lod0 - n_lod1;
-    }
-    (void)cam_x; (void)cam_z;
-    for (int c = 0; c < num_chars; ++c) {
-        g_state.char_lod[c] = (c < n_lod0) ? 0 : ((c < n_lod0 + n_lod1) ? 1 : 2);
+    // Advance locomotion clock only when walking (switching to Idle freezes position cleanly!)
+    const float dt_t = std::max(0.0f, t - g_state.last_t);
+    g_state.last_t = t;
+    if (is_walking) g_state.walk_time += dt_t;
+    const float wt = g_state.walk_time;
+
+    // Update 3D aim target orb (manual user-placed or auto-orbiting)
+    if (manual_aim) {
+        g_state.aim_target[0] = aim_x;
+        g_state.aim_target[1] = aim_y;
+        g_state.aim_target[2] = aim_z;
+    } else {
+        g_state.aim_target[0] = 2.8f * std::sin(t * 0.65f);
+        g_state.aim_target[1] = 1.65f + 0.65f * std::sin(t * 1.15f);
+        g_state.aim_target[2] = 2.8f * std::cos(t * 0.45f);
     }
 
-    // Update moving 3D aim target orb (orbits & bobs so everyone tracks it smoothly)
-    g_state.aim_target[0] = 2.8f * std::sin(t * 0.65f);
-    g_state.aim_target[1] = 1.65f + 0.65f * std::sin(t * 1.15f);
-    g_state.aim_target[2] = 2.8f * std::cos(t * 0.45f);
+    // 1. Dynamic LOD bucketing (Camera-Relative or Origin-Relative) into contiguous SoA slots!
+    std::array<int, kMaxChars> b0{}, b1{}, b2{};
+    int n_lod0 = 0, n_lod1 = 0, n_lod2 = 0;
+    const float ref_x = cam_lod ? cam_x : 0.0f;
+    const float ref_z = cam_lod ? cam_z : 0.0f;
 
-    // 2. Procedural locomotion (actual walking movement along terrain) + gait + finger curl
-    for (int c = 0; c < num_chars; ++c) {
-        const float rad = g_state.char_radius[c];
-        const float spd = g_state.char_speed[c];
-        const float omega = spd / std::max(rad, 0.5f);
-        const float theta = g_state.char_angle0[c] + omega * t;
+    for (int id = 0; id < num_chars; ++id) {
+        const float rad = g_state.char_radius[id];
+        const float spd = g_state.char_speed[id];
+        const float theta = g_state.char_angle0[id] + (spd / std::max(rad, 0.5f)) * wt;
         const float wx = rad * std::cos(theta);
         const float wz = rad * std::sin(theta);
+
+        if (!use_lod) {
+            b0[n_lod0++] = id;
+        } else if (cam_lod) {
+            const float dx = wx - ref_x, dz = wz - ref_z;
+            const float d2 = dx * dx + dz * dz;
+            if (d2 < 7.5f * 7.5f)       b0[n_lod0++] = id;
+            else if (d2 < 14.0f * 14.0f) b1[n_lod1++] = id;
+            else                         b2[n_lod2++] = id;
+        } else {
+            if (id < 16)       b0[n_lod0++] = id;
+            else if (id < 96)  b1[n_lod1++] = id;
+            else               b2[n_lod2++] = id;
+        }
+    }
+
+    int slot = 0;
+    for (int k = 0; k < n_lod0; ++k) { g_state.slot_to_char[slot] = b0[k]; g_state.char_lod[slot++] = 0; }
+    for (int k = 0; k < n_lod1; ++k) { g_state.slot_to_char[slot] = b1[k]; g_state.char_lod[slot++] = 1; }
+    for (int k = 0; k < n_lod2; ++k) { g_state.slot_to_char[slot] = b2[k]; g_state.char_lod[slot++] = 2; }
+
+    // 2. Procedural locomotion (Walk vs Idle) + gait + finger curl written into contiguous LOD slots
+    for (int c = 0; c < num_chars; ++c) {
+        const int id = g_state.slot_to_char[c];
+        const float rad = g_state.char_radius[id];
+        const float spd = g_state.char_speed[id];
+        const float omega = spd / std::max(rad, 0.5f);
+        const float theta = g_state.char_angle0[id] + omega * wt;
+        const float wx = rad * std::cos(theta);
+        const float wz = rad * std::sin(theta);
+
         // Tangent heading vector (velocity direction) — when Aim IK is ON, torso faces the moving target!
         const float vx = -std::sin(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
         const float vz =  std::cos(theta) * (spd >= 0.0f ? 1.0f : -1.0f);
@@ -167,11 +211,13 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         const float aim_yaw  = std::atan2(g_state.aim_target[0] - wx, g_state.aim_target[2] - wz);
         const float heading_yaw = use_ik ? aim_yaw : walk_yaw;
 
-        // Stride cycle synchronized to actual linear walking speed (no foot sliding!)
-        const float ph = t * std::fabs(spd) * 3.4f + g_state.char_phase[c];
-        const float s = std::sin(ph);
-        const float cs = std::cos(ph);
-        const float s2 = std::sin(2.0f * ph);
+        // Stride cycle synchronized to actual walking speed, or calm breathing in Idle
+        const float gait_amp = is_walking ? 1.0f : 0.0f;
+        const float ph = wt * std::fabs(spd) * 3.4f + g_state.char_phase[id];
+        const float breath = std::sin(t * 2.2f + g_state.char_phase[id]);
+        const float s = std::sin(ph) * gait_amp;
+        const float cs = std::cos(ph) * gait_amp;
+        const float s2 = std::sin(2.0f * ph) * gait_amp;
 
         // Keep hips at a smooth pelvis height slightly below peak ridges so feet must bend via IK to clear hills
         const float gy_center = terrain_height(wx, wz, terrain_amp);
@@ -179,21 +225,28 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         const float gy_r = terrain_height(wx + 0.14f, wz + 0.10f, terrain_amp);
         const float gy_hip = std::min(gy_center, 0.5f * (gy_l + gy_r));
 
+        if (id == 0) {
+            g_state.hero_pos[0] = wx;
+            g_state.hero_pos[1] = gy_hip + 0.90f;
+            g_state.hero_pos[2] = wz;
+        }
+
         const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
 
-        // Root (0): actual world locomotion + heading yaw + hip bob
-        write_local_bone(c, 0, 0.04f * cs, heading_yaw + 0.06f * s, 0.03f * s, {wx, gy_hip + 0.86f + 0.03f * s2, wz});
+        // Root (0): world locomotion + heading yaw + hip bob / idle breath
+        write_local_bone(c, 0, 0.04f * cs, heading_yaw + 0.06f * s, 0.03f * s,
+                         {wx, gy_hip + 0.86f + 0.03f * s2 + 0.01f * breath, wz});
         // Spine/Chest/Head (1..6)
-        write_local_bone(c, 1, 0.05f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[1]);
+        write_local_bone(c, 1, 0.05f + 0.015f * breath, -0.05f * s, 0.0f, anim::kRig128.rest_offset[1]);
         write_local_bone(c, 2, 0.04f, -0.05f * s, 0.0f, anim::kRig128.rest_offset[2]);
-        write_local_bone(c, 3, 0.03f, -0.06f * s, 0.0f, anim::kRig128.rest_offset[3]);
-        write_local_bone(c, 4, -0.04f, 0.12f * std::sin(ph * 0.4f), 0.0f, anim::kRig128.rest_offset[4]);
-        write_local_bone(c, 5, 0.02f * s2, 0.08f * cs, 0.0f, anim::kRig128.rest_offset[5]);
+        write_local_bone(c, 3, 0.03f + 0.015f * breath, -0.06f * s, 0.0f, anim::kRig128.rest_offset[3]);
+        write_local_bone(c, 4, -0.04f, 0.10f * std::sin(t * 0.9f + g_state.char_phase[id]) * gait_amp, 0.0f, anim::kRig128.rest_offset[4]);
+        write_local_bone(c, 5, 0.02f * s2, 0.06f * cs, 0.0f, anim::kRig128.rest_offset[5]);
         write_local_bone(c, 6, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[6]);
 
         // Left Leg (7..11)
         const float l_hip = 0.55f * s;
-        const float l_knee = std::max(0.05f, -0.85f * cs);
+        const float l_knee = is_walking ? std::max(0.05f, -0.85f * cs) : 0.08f;
         write_local_bone(c, 7, l_hip, 0.0f, 0.0f, anim::kRig128.rest_offset[7]);
         write_local_bone(c, 8, l_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[8]);
         write_local_bone(c, 9, -0.35f * l_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[9]);
@@ -202,7 +255,7 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
 
         // Right Leg (12..16) — opposite phase
         const float r_hip = -0.55f * s;
-        const float r_knee = std::max(0.05f, 0.85f * cs);
+        const float r_knee = is_walking ? std::max(0.05f, 0.85f * cs) : 0.08f;
         write_local_bone(c, 12, r_hip, 0.0f, 0.0f, anim::kRig128.rest_offset[12]);
         write_local_bone(c, 13, r_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[13]);
         write_local_bone(c, 14, -0.35f * r_knee, 0.0f, 0.0f, anim::kRig128.rest_offset[14]);
@@ -212,17 +265,17 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
         // Left Arm (17..23) — counter-swinging
         write_local_bone(c, 17, 0.0f, 0.0f,  0.12f, anim::kRig128.rest_offset[17]);
         write_local_bone(c, 18, -0.48f * s, 0.0f, 1.15f, anim::kRig128.rest_offset[18]);
-        write_local_bone(c, 19, -0.35f - 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[19]);
+        write_local_bone(c, 19, -0.25f - 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[19]);
         for (std::size_t b = 20; b <= 23; ++b) write_local_bone(c, b, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[b]);
 
         // Right Arm (24..30)
         write_local_bone(c, 24, 0.0f, 0.0f, -0.12f, anim::kRig128.rest_offset[24]);
         write_local_bone(c, 25,  0.48f * s, 0.0f, -1.15f, anim::kRig128.rest_offset[25]);
-        write_local_bone(c, 26, -0.35f + 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[26]);
+        write_local_bone(c, 26, -0.25f + 0.25f * cs, 0.0f, 0.0f, anim::kRig128.rest_offset[26]);
         for (std::size_t b = 27; b <= 30; ++b) write_local_bone(c, b, 0.0f, 0.0f, 0.0f, anim::kRig128.rest_offset[b]);
 
         // LOD1 + LOD0 detail bones (31..active_bones-1)
-        const float curl = 0.25f + 0.20f * s;
+        const float curl = 0.25f + 0.15f * breath;
         for (std::size_t b = 31; b < active_bones; ++b) {
             const float rz = (b >= 48 && b < 88) ? ((b < 58 || (b >= 68 && b < 78)) ? curl : -curl) : 0.0f;
             write_local_bone(c, b, 0.0f, 0.0f, rz, anim::kRig128.rest_offset[b]);
@@ -295,17 +348,18 @@ EXPORT_FN void crowd_step(float t, int num_chars, int use_lod, int use_ik, float
                     g_state.ra_jx[li] = rp[kRightArm[j] * 3 + 0]; g_state.ra_jy[li] = rp[kRightArm[j] * 3 + 1]; g_state.ra_jz[li] = rp[kRightArm[j] * 3 + 2];
                 }
 
-                // A) Independent terrain foot targets synced to walking gait phase
-                const float ph = t * std::fabs(g_state.char_speed[c]) * 3.4f + g_state.char_phase[c];
+                // A) Independent terrain foot targets synced to walking gait phase (or flat planted in Idle)
+                const int id = g_state.slot_to_char[c];
+                const float ph = wt * std::fabs(g_state.char_speed[id]) * 3.4f + g_state.char_phase[id];
                 const float lx = rp[10 * 3 + 0], lz = rp[10 * 3 + 2];
                 const float l_ground = terrain_height(lx, lz, terrain_amp);
-                const float l_lift = std::max(0.0f, std::sin(ph)) * 0.22f;
+                const float l_lift = is_walking ? (std::max(0.0f, std::sin(ph)) * 0.22f) : 0.0f;
                 g_state.l_tx[c] = lx; g_state.l_tz[c] = lz;
                 g_state.l_ty[c] = l_ground + 0.02f + l_lift;
 
                 const float rx = rp[15 * 3 + 0], rz = rp[15 * 3 + 2];
                 const float r_ground = terrain_height(rx, rz, terrain_amp);
-                const float r_lift = std::max(0.0f, -std::sin(ph)) * 0.22f;
+                const float r_lift = is_walking ? (std::max(0.0f, -std::sin(ph)) * 0.22f) : 0.0f;
                 g_state.r_tx[c] = rx; g_state.r_tz[c] = rz;
                 g_state.r_ty[c] = r_ground + 0.02f + r_lift;
 
@@ -419,6 +473,7 @@ EXPORT_FN float* crowd_positions_ptr() { return g_state.render_pos.data(); }
 EXPORT_FN float* crowd_rifles_ptr() { return g_state.rifle_pos.data(); }
 EXPORT_FN float* crowd_hand_targets_ptr() { return g_state.hand_tgt_pos.data(); }
 EXPORT_FN float* crowd_aim_target_ptr() { return g_state.aim_target; }
+EXPORT_FN float* crowd_hero_pos_ptr() { return g_state.hero_pos; }
 EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data(); }
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
 

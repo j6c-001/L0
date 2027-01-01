@@ -92,10 +92,18 @@
       <div class="row"><label>Terrain</label><input id="slTerr" type="range" min="0" max="120" value="65"><span id="vTerr" class="val">0.65</span></div>
       <div class="row"><label>Speed</label><input id="slSpd" type="range" min="0" max="200" value="75"><span id="vSpd" class="val">0.8x</span></div>
       <div class="toggles">
+        <button id="btnMove" class="on">Mode: Walk</button>
         <button id="btnLod" class="on">Prefix-LOD: ON</button>
+        <button id="btnLodRef" class="on">LOD Ref: Camera</button>
         <button id="btnIk" class="on">FABRIK IK: ON</button>
+        <button id="btnAimMode">Aim: Auto</button>
         <button id="btnCam">Hero Close-Up</button>
         <button id="btnKernels">L01Q Kernels</button>
+      </div>
+      <div id="aimSliders" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px">
+        <div class="row"><label>Aim X</label><input id="slAx" type="range" min="-80" max="80" value="0"><span id="vAx" class="val">0.0</span></div>
+        <div class="row"><label>Aim Y</label><input id="slAy" type="range" min="2" max="45" value="18"><span id="vAy" class="val">1.8</span></div>
+        <div class="row"><label>Aim Z</label><input id="slAz" type="range" min="-80" max="80" value="30"><span id="vAz" class="val">3.0</span></div>
       </div>
       <button id="btnBench" class="bench">Run 1,024 x 128-Bone Benchmark</button>
       <div id="benchOut" class="bench-out"></div>
@@ -150,7 +158,7 @@
 }</pre>
       </div>
     </div>
-    <div class="hint">Drag: Orbit &middot; Scroll/Pinch: Zoom &middot; Shift: Toggle HUD</div>
+    <div class="hint">Drag: Orbit &middot; Drag Orange Orb: Move Aim Target &middot; Scroll/Pinch: Zoom &middot; Shift: HUD</div>
   </div>
 </div>
 
@@ -162,20 +170,45 @@ const hud = document.getElementById('hud');
 const slChars = document.getElementById('slChars'), vChars = document.getElementById('vChars');
 const slTerr  = document.getElementById('slTerr'),  vTerr  = document.getElementById('vTerr');
 const slSpd   = document.getElementById('slSpd'),   vSpd   = document.getElementById('vSpd');
+const btnMove = document.getElementById('btnMove'), btnLodRef = document.getElementById('btnLodRef');
+const btnAimMode = document.getElementById('btnAimMode'), aimSliders = document.getElementById('aimSliders');
+const slAx = document.getElementById('slAx'), vAx = document.getElementById('vAx');
+const slAy = document.getElementById('slAy'), vAy = document.getElementById('vAy');
+const slAz = document.getElementById('slAz'), vAz = document.getElementById('vAz');
 const btnLod  = document.getElementById('btnLod'),  btnIk  = document.getElementById('btnIk');
 const btnCam  = document.getElementById('btnCam'),  btnKernels = document.getElementById('btnKernels');
 const kpanel  = document.getElementById('kpanel'),  btnCloseK  = document.getElementById('btnCloseK');
 const btnHud  = document.getElementById('btnHud'),  btnBench = document.getElementById('btnBench');
 const benchOut = document.getElementById('benchOut'), fpsBadge = document.getElementById('fpsBadge');
 
-let useLod = 1, useIk = 1, heroView = 0;
+let useLod = 1, useIk = 1, isWalking = 1, camLod = 1, manualAim = 0, heroView = 0;
+let aimX = 0.0, aimY = 1.8, aimZ = 3.0;
 let yaw = 0.55, pitch = 0.28, dist = 6.2;
 let simT = 0;
+let lastOrbScreen = null, draggingOrb = false;
+let camBasis = { r0:1, r1:0, r2:0, u0:0, u1:1, u2:0, focal:500 };
 
 btnHud.onclick = () => hud.classList.toggle('hidden');
 window.addEventListener('keydown', e => { if (e.key === 'Shift') hud.classList.toggle('hidden'); });
+btnMove.onclick = () => { isWalking ^= 1; btnMove.classList.toggle('on', !!isWalking); btnMove.textContent = isWalking ? 'Mode: Walk' : 'Mode: Idle'; };
 btnLod.onclick = () => { useLod ^= 1; btnLod.classList.toggle('on', !!useLod); btnLod.textContent = 'Prefix-LOD: ' + (useLod ? 'ON' : 'OFF'); };
+btnLodRef.onclick = () => { camLod ^= 1; btnLodRef.classList.toggle('on', !!camLod); btnLodRef.textContent = camLod ? 'LOD Ref: Camera' : 'LOD Ref: Origin'; };
 btnIk.onclick  = () => { useIk  ^= 1; btnIk.classList.toggle('on', !!useIk);  btnIk.textContent  = 'FABRIK IK: '  + (useIk  ? 'ON' : 'OFF'); };
+function setManualAim(on) {
+  manualAim = on ? 1 : 0;
+  btnAimMode.classList.toggle('on', !!manualAim);
+  btnAimMode.textContent = manualAim ? 'Aim: Manual' : 'Aim: Auto';
+  aimSliders.style.display = manualAim ? 'block' : 'none';
+}
+btnAimMode.onclick = () => setManualAim(!manualAim);
+function syncAimSliders() {
+  slAx.value = Math.round(aimX * 10); vAx.textContent = aimX.toFixed(1);
+  slAy.value = Math.round(aimY * 10); vAy.textContent = aimY.toFixed(1);
+  slAz.value = Math.round(aimZ * 10); vAz.textContent = aimZ.toFixed(1);
+}
+slAx.oninput = () => { aimX = slAx.value / 10; vAx.textContent = aimX.toFixed(1); };
+slAy.oninput = () => { aimY = slAy.value / 10; vAy.textContent = aimY.toFixed(1); };
+slAz.oninput = () => { aimZ = slAz.value / 10; vAz.textContent = aimZ.toFixed(1); };
 btnCam.onclick = () => {
   heroView ^= 1;
   if (heroView) { dist = 3.2; pitch = 0.18; yaw = 0.72; btnCam.textContent = 'Crowd View'; btnCam.classList.add('on'); }
@@ -188,27 +221,44 @@ slChars.oninput = () => vChars.textContent = slChars.value;
 slTerr.oninput  = () => vTerr.textContent  = (slTerr.value / 100).toFixed(2);
 slSpd.oninput   = () => vSpd.textContent   = (slSpd.value / 100).toFixed(1) + 'x';
 
-// Pointer & touch orbit + pinch zoom
+// Pointer & touch orbit + pinch zoom + direct drag on orange Aim Target orb!
 const ptrs = new Map();
 let lastPinch = 0;
-cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY}); });
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  const rect = cv.getBoundingClientRect();
+  const lx = e.clientX - rect.left, ly = e.clientY - rect.top;
+  if (ptrs.size === 1 && useIk && lastOrbScreen && Math.hypot(lx - lastOrbScreen[0], ly - lastOrbScreen[1]) < 26) {
+    draggingOrb = true;
+    setManualAim(true);
+  }
+});
 cv.addEventListener('pointermove', e => {
   if (!ptrs.has(e.pointerId)) return;
   const prev = ptrs.get(e.pointerId);
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
   ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if (draggingOrb && ptrs.size === 1 && lastOrbScreen) {
+    const scale = lastOrbScreen[2] / Math.max(100, camBasis.focal);
+    aimX = Math.max(-8, Math.min(8, aimX + (dx * camBasis.r0 - dy * camBasis.u0) * scale));
+    aimY = Math.max(0.2, Math.min(4.5, aimY + (dx * camBasis.r1 - dy * camBasis.u1) * scale));
+    aimZ = Math.max(-8, Math.min(8, aimZ + (dx * camBasis.r2 - dy * camBasis.u2) * scale));
+    syncAimSliders();
+    return;
+  }
   if (ptrs.size === 1) {
     yaw -= dx * 0.007;
     pitch = Math.max(0.08, Math.min(1.42, pitch + dy * 0.007));
   } else if (ptrs.size === 2) {
     const arr = [...ptrs.values()];
     const d = Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y);
-    if (lastPinch > 0) dist = Math.max(4, Math.min(55, dist * (lastPinch / Math.max(10, d))));
+    if (lastPinch > 0) dist = Math.max(3, Math.min(55, dist * (lastPinch / Math.max(10, d))));
     lastPinch = d;
   }
 });
-cv.addEventListener('pointerup', e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) lastPinch = 0; });
-cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); lastPinch = 0; });
+cv.addEventListener('pointerup', e => { ptrs.delete(e.pointerId); if (ptrs.size === 0) draggingOrb = false; if (ptrs.size < 2) lastPinch = 0; });
+cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); draggingOrb = false; lastPinch = 0; });
 cv.addEventListener('wheel', e => { e.preventDefault(); dist = Math.max(4, Math.min(55, dist * (1 + e.deltaY * 0.001))); }, {passive:false});
 
 function resize() {
@@ -259,11 +309,20 @@ createCrowdAnimModule().then(M => {
 
     const nChars = parseInt(slChars.value, 10);
     const terr = slTerr.value / 100;
-    const camX = dist * Math.cos(pitch) * Math.sin(yaw);
-    const camY = dist * Math.sin(pitch) + 1.2;
-    const camZ = dist * Math.cos(pitch) * Math.cos(yaw);
+    const heroOff = M._crowd_hero_pos_ptr() >> 2;
+    const heapF = M.HEAPF32, heapU = M.HEAPU8;
+    const lookX = heroView ? heapF[heroOff + 0] : 0;
+    const lookY = heroView ? heapF[heroOff + 1] : 0.85;
+    const lookZ = heroView ? heapF[heroOff + 2] : 0;
+    const camX2 = lookX + dist * Math.cos(pitch) * Math.sin(yaw);
+    const camY2 = lookY + dist * Math.sin(pitch) + 0.35;
+    const camZ2 = lookZ + dist * Math.cos(pitch) * Math.cos(yaw);
 
-    M._crowd_step(simT, nChars, useLod, useIk, terr, camX, camZ);
+    M._crowd_step(simT, nChars, useLod, useIk, isWalking, camLod, terr, camX2, camZ2, manualAim, aimX, aimY, aimZ);
+    if (!manualAim) {
+      const atOff0 = M._crowd_aim_target_ptr() >> 2;
+      aimX = heapF[atOff0]; aimY = heapF[atOff0 + 1]; aimZ = heapF[atOff0 + 2];
+    }
     const st = JSON.parse(M.ccall('crowd_stats_json', 'string', [], []));
     document.getElementById('stBones').textContent = st.bones.toLocaleString();
     document.getElementById('stFk').textContent = st.fk_us.toFixed(0) + ' us';
@@ -276,15 +335,7 @@ createCrowdAnimModule().then(M => {
     ctx.fillStyle = '#0b0f17';
     ctx.fillRect(0, 0, W, H);
 
-    // Follow Hero (char 0) in Hero Close-Up mode, or orbit origin in Crowd View
     const posOff = M._crowd_positions_ptr() >> 2;
-    const heapF = M.HEAPF32, heapU = M.HEAPU8;
-    const lookX = heroView ? heapF[posOff + 0] : 0;
-    const lookY = heroView ? heapF[posOff + 1] : 0.85;
-    const lookZ = heroView ? heapF[posOff + 2] : 0;
-    const camX2 = lookX + dist * Math.cos(pitch) * Math.sin(yaw);
-    const camY2 = lookY + dist * Math.sin(pitch) + 0.35;
-    const camZ2 = lookZ + dist * Math.cos(pitch) * Math.cos(yaw);
 
     // Right-handed camera basis: right = normalize(cross(f, +Y)), up = cross(right, f)
     const fx = lookX - camX2, fy = lookY - camY2, fz = lookZ - camZ2;
@@ -294,6 +345,7 @@ createCrowdAnimModule().then(M => {
     const r0 = rx/rl, r1 = 0, r2 = rz/rl;
     const u0 = r1*f2 - r2*f1, u1 = r2*f0 - r0*f2, u2 = r0*f1 - r1*f0;
     const focal = Math.min(W, H) * 0.95;
+    camBasis = { r0, r1, r2, u0, u1, u2, focal };
 
     function proj(x, y, z) {
       const dx = x - camX2, dy = y - camY2, dz = z - camZ2;
@@ -392,10 +444,11 @@ createCrowdAnimModule().then(M => {
         }
       }
 
-      // Moving aim target orb + laser sight lines from first 8 characters
+      // Moving / draggable aim target orb + laser sight lines from first 12 characters
       const atOff = M._crowd_aim_target_ptr() >> 2;
       const atx = heapF[atOff], aty = heapF[atOff + 1], atz = heapF[atOff + 2];
       const pt = proj(atx, aty, atz);
+      lastOrbScreen = pt;
       if (pt) {
         ctx.strokeStyle = 'rgba(249,115,22,0.28)';
         ctx.lineWidth = 1;
