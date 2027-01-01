@@ -1,6 +1,6 @@
 # L01Q
 
-Header-only C++23 compiler and low-latency toolkit. You write small kernels in a tiny straight-line language inside a C++ string literal, and `l01q::compile<"...">()` lowers them at `consteval` time to branchless scalar, 8-wide AVX2 (`SimdF32`), 4-wide AVX2 (`SimdF64`), or 4-wide WebAssembly SIMD128. No JIT, no LLVM dependency, no runtime compiler binary.
+Header-only C++23 compiler and low-latency toolkit. You write small kernels in a tiny straight-line language inside a C++ string literal, and `l01q::compile<"...">()` lowers them at `consteval` time to branchless scalar, 8-wide AVX2 (`SimdF32`), 4-wide AVX2 (`SimdF64`), 4-wide ARM64 NEON / Apple Silicon (`SimdF32` + FMA), or 4-wide WebAssembly SIMD128. No JIT, no LLVM dependency, no runtime compiler binary.
 
 If you just want to poke at it in a browser first, the WebAssembly builds are live here:
 https://j6c-001.github.io/L01Q/
@@ -44,7 +44,7 @@ Most embedded DSLs are black boxes once they get fast. L01Q keeps the whole pipe
 
 ## Compile-time hardware targeting
 
-L01Q picks SIMD width, FMA, BMI, and backend (`AVX2`, `WASM SIMD128`, or scalar) from compiler target flags (`-march=native`, `-march=sapphirerapids`, `-mavx2 -mfma`, `-msimd128`), so user kernels stay free of `#ifdef`s and there is no runtime CPUID dispatch on the hot path. You do not have to build on the target machine — passing the right `-march=` flag on a CI box produces the exact binary for that fleet. The honest trade-off: if you need one generic prebuilt binary for unknown consumer CPUs, you either target a baseline ISA or add a thin runtime dispatch layer outside L01Q.
+L01Q picks SIMD width, FMA, BMI, and backend (`AVX2`, `ARM64 NEON` / Apple Silicon, `WASM SIMD128`, or scalar) from compiler target flags (`-march=native`, `-march=sapphirerapids`, `-mavx2 -mfma`, `-mcpu=apple-m1`, `-msimd128`), so user kernels stay free of `#ifdef`s and there is no runtime CPUID dispatch on the hot path. You do not have to build on the target machine — passing the right `-march=` flag on a CI box produces the exact binary for that fleet. The honest trade-off: if you need one generic prebuilt binary for unknown consumer CPUs, you either target a baseline ISA or add a thin runtime dispatch layer outside L01Q.
 
 ## Numbers
 

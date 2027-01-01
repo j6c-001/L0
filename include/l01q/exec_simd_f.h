@@ -15,19 +15,24 @@
 #include <immintrin.h>
 #elif defined(__wasm_simd128__)
 #include <wasm_simd128.h>
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 namespace l01q {
 
-#if defined(__AVX2__) || defined(__wasm_simd128__)
+#if defined(__AVX2__) || defined(__wasm_simd128__) || (defined(__ARM_NEON) && defined(__aarch64__))
 
 namespace detail {
 
 #if defined(__AVX2__)
 struct SimdF32 { __m256 v; };
 struct SimdF64 { __m256d v; };
-#else
+#elif defined(__wasm_simd128__)
 struct SimdF32 { v128_t v; };
+struct SimdF64 {};
+#else
+struct SimdF32 { float32x4_t v; };
 struct SimdF64 {};
 #endif
 

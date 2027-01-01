@@ -11,6 +11,8 @@
 
 #if defined(__SSE4_2__) && (defined(__x86_64__) || defined(_M_X64))
 #include <nmmintrin.h>
+#elif defined(__ARM_FEATURE_CRC32) && defined(__aarch64__)
+#include <arm_acle.h>
 #endif
 
 namespace l01q::map {
@@ -55,6 +57,20 @@ template <std::size_t N>
         ++i;
     }
     return h * 11400714819323198485ULL;
+#elif defined(__ARM_FEATURE_CRC32) && defined(__aarch64__)
+    uint32_t h = 0x9e3779b9u;
+    std::size_t i = 0;
+    while (i + 8 <= N) {
+        uint64_t w = 0;
+        std::memcpy(&w, fb.bytes.data() + i, 8);
+        h = __crc32cd(h, w);
+        i += 8;
+    }
+    while (i < N) {
+        h = __crc32cb(h, fb.bytes[i]);
+        ++i;
+    }
+    return static_cast<uint64_t>(h) * 11400714819323198485ULL;
 #else
     uint64_t h = 14695981039346656037ULL;
     for (uint8_t b : fb.bytes) {

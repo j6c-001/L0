@@ -185,4 +185,91 @@ struct SimdOps<SimdF32> {
 };
 
 } // namespace l01q::detail
+#elif defined(__ARM_NEON) && defined(__aarch64__) && L01Q_HAS_QUANT_F32
+namespace l01q::detail {
+
+template <>
+struct SimdOps<SimdF32> {
+    using Scalar = float;
+    static constexpr std::size_t kLanes = 4;
+    [[gnu::always_inline]] static SimdF32 set1(double v) noexcept { return {vdupq_n_f32(static_cast<float>(v))}; }
+    [[gnu::always_inline]] static SimdF32 set1_i(uint64_t v) noexcept { return {vreinterpretq_f32_s32(vdupq_n_s32(static_cast<int32_t>(v)))}; }
+    [[gnu::always_inline]] static SimdF32 loadu(const float* p) noexcept { return {vld1q_f32(p)}; }
+    [[gnu::always_inline]] static SimdF32 loadu_bits(const uint32_t* p) noexcept { return {vreinterpretq_f32_u32(vld1q_u32(p))}; }
+    [[gnu::always_inline]] static void storeu(float* p, SimdF32 a) noexcept { vst1q_f32(p, a.v); }
+    [[gnu::always_inline]] static void storeu_bits(uint32_t* p, SimdF32 a) noexcept { vst1q_u32(p, vreinterpretq_u32_f32(a.v)); }
+    [[gnu::always_inline]] static SimdF32 add(SimdF32 a, SimdF32 b) noexcept { return {vaddq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 sub(SimdF32 a, SimdF32 b) noexcept { return {vsubq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 add_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 sub_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_s32(vsubq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_eq_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vceqq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ne_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vceqq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v))))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_gt_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcgtq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_lt_i(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcltq_s32(vreinterpretq_s32_f32(a.v), vreinterpretq_s32_f32(b.v)))}; }
+    template <unsigned Shift, unsigned Width>
+    [[gnu::always_inline]] static SimdF32 bit_extract(SimdF32 a) noexcept {
+        constexpr uint32_t kMask = (Width >= 32) ? 0xFFFFFFFFu : ((1u << Width) - 1u);
+        uint32x4_t u = vreinterpretq_u32_f32(a.v);
+        if constexpr (Shift > 0) u = vshrq_n_u32(u, Shift);
+        return {vreinterpretq_f32_u32(vandq_u32(u, vdupq_n_u32(kMask)))};
+    }
+    [[gnu::always_inline]] static SimdF32 u_to_f(SimdF32 a) noexcept { return {vcvtq_f32_s32(vreinterpretq_s32_f32(a.v))}; }
+    [[gnu::always_inline]] static SimdF32 f_to_u(SimdF32 a) noexcept { return {vreinterpretq_f32_s32(vcvtq_s32_f32(a.v))}; }
+    [[gnu::always_inline]] static SimdF32 mul(SimdF32 a, SimdF32 b) noexcept { return {vmulq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 div(SimdF32 a, SimdF32 b) noexcept { return {vdivq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 neg(SimdF32 a) noexcept { return {vnegq_f32(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 abs(SimdF32 a) noexcept { return {vabsq_f32(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 vmin(SimdF32 a, SimdF32 b) noexcept { return {vminq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 vmax(SimdF32 a, SimdF32 b) noexcept { return {vmaxq_f32(a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 cmp_eq(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vceqq_f32(a.v, b.v))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ne(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vceqq_f32(a.v, b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_lt(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcltq_f32(a.v, b.v))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_le(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcleq_f32(a.v, b.v))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_gt(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcgtq_f32(a.v, b.v))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ge(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vcgeq_f32(a.v, b.v))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nlt(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vcltq_f32(a.v, b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nle(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vcleq_f32(a.v, b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_ngt(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vcgtq_f32(a.v, b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 cmp_nge(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vcgeq_f32(a.v, b.v)))}; }
+    template <uint64_t HiBits>
+    [[gnu::always_inline]] static SimdF32 out_pos_range(SimdF32 a) noexcept {
+        const float32x4_t hi = vdupq_n_f32(static_cast<float>(std::bit_cast<double>(HiBits)));
+        return {vreinterpretq_f32_u32(vorrq_u32(vmvnq_u32(vcgeq_f32(a.v, vdupq_n_f32(0.0f))),
+                                                vmvnq_u32(vcleq_f32(a.v, hi))))};
+    }
+    template <uint16_t LoBiasedExp, uint64_t SpanBits>
+    [[gnu::always_inline]] static SimdF32 out_exp_range(SimdF32 a) noexcept {
+        const double lo_d = std::bit_cast<double>(static_cast<uint64_t>(LoBiasedExp) << 52);
+        const double hi_d = std::bit_cast<double>((static_cast<uint64_t>(LoBiasedExp) << 52) + SpanBits);
+        return {vreinterpretq_f32_u32(vorrq_u32(vmvnq_u32(vcgeq_f32(a.v, vdupq_n_f32(static_cast<float>(lo_d)))),
+                                                vmvnq_u32(vcleq_f32(a.v, vdupq_n_f32(static_cast<float>(hi_d))))))};
+    }
+    [[gnu::always_inline]] static SimdF32 mask_or(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vorrq_u32(vreinterpretq_u32_f32(a.v), vreinterpretq_u32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 mask_and(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(a.v), vreinterpretq_u32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 mask_xor(SimdF32 a, SimdF32 b) noexcept { return {vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a.v), vreinterpretq_u32_f32(b.v)))}; }
+    [[gnu::always_inline]] static SimdF32 andnot(SimdF32 m, SimdF32 x) noexcept { return {vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(x.v), vreinterpretq_u32_f32(m.v)))}; }
+    [[gnu::always_inline]] static SimdF32 mask_not(SimdF32 a) noexcept { return {vreinterpretq_f32_u32(vmvnq_u32(vreinterpretq_u32_f32(a.v)))}; }
+    [[gnu::always_inline]] static int movemask(SimdF32 a) noexcept {
+        static constexpr uint32_t kBits[4] = {1u, 2u, 4u, 8u};
+        const uint32x4_t sign = vshrq_n_u32(vreinterpretq_u32_f32(a.v), 31);
+        return static_cast<int>(vaddvq_u32(vmulq_u32(sign, vld1q_u32(kBits))));
+    }
+    [[gnu::always_inline]] static SimdF32 select(SimdF32 m, SimdF32 a, SimdF32 b) noexcept { return {vbslq_f32(vreinterpretq_u32_f32(m.v), a.v, b.v)}; }
+    [[gnu::always_inline]] static SimdF32 fexp(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 flog(SimdF32 a) noexcept { return {l01q::quant::fast_log_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fsqrt(SimdF32 a) noexcept { return {l01q::quant::fast_sqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fsin(SimdF32 a) noexcept { return {l01q::quant::fast_sin_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fcos(SimdF32 a) noexcept { return {l01q::quant::fast_cos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 facos(SimdF32 a) noexcept { return {l01q::quant::fast_acos_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fatan2(SimdF32 y, SimdF32 x) noexcept { return {l01q::quant::fast_atan2_v(y.v, x.v)}; }
+    [[gnu::always_inline]] static SimdF32 fncdf(SimdF32 a) noexcept { return {l01q::quant::fast_norm_cdf_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fexpm1(SimdF32 a) noexcept { return {l01q::quant::fast_expm1_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 frcp(SimdF32 a) noexcept { return {l01q::quant::fast_rcp_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 frsqrt(SimdF32 a) noexcept { return {l01q::quant::fast_rsqrt_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fqroot(SimdF32 a) noexcept { return {l01q::quant::fast_sqrt_v(l01q::quant::fast_sqrt_v(a.v))}; }
+    [[gnu::always_inline]] static SimdF32 fexp_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(a.v)}; }
+    [[gnu::always_inline]] static SimdF32 fexp_neg_small(SimdF32 a) noexcept { return {l01q::quant::fast_exp_v(vnegq_f32(a.v))}; }
+};
+
+} // namespace l01q::detail
 #endif

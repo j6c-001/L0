@@ -305,4 +305,159 @@ namespace l01q::quant {
 }
 
 } // namespace l01q::quant
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+
+namespace l01q::quant {
+
+[[gnu::always_inline]] inline float32x4_t neon_fmadd_f32x4(float32x4_t a, float32x4_t b, float32x4_t c) noexcept {
+    return vfmaq_f32(c, a, b);
+}
+
+[[gnu::always_inline]] inline float32x4_t neon_fnmadd_f32x4(float32x4_t a, float32x4_t b, float32x4_t c) noexcept {
+    return vfmsq_f32(c, a, b);
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_sqrt_v(float32x4_t x) noexcept {
+    return vsqrtq_f32(x);
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_rcp_v(float32x4_t x) noexcept {
+    return vdivq_f32(vdupq_n_f32(1.0f), x);
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_rsqrt_v(float32x4_t x) noexcept {
+    return vdivq_f32(vdupq_n_f32(1.0f), vsqrtq_f32(x));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_exp2_v(float32x4_t y) noexcept {
+    const float32x4_t kf  = vrndnq_f32(y);
+    const float32x4_t f   = vsubq_f32(y, kf);
+    const float32x4_t f2  = vmulq_f32(f, f);
+    const float32x4_t p01 = neon_fmadd_f32x4(vdupq_n_f32(6.93121138e-1f), f, vdupq_n_f32(1.00000008e+0f));
+    const float32x4_t p23 = neon_fmadd_f32x4(vdupq_n_f32(5.59207820e-2f), f, vdupq_n_f32(2.40221092e-1f));
+    const float32x4_t p   = neon_fmadd_f32x4(neon_fmadd_f32x4(vdupq_n_f32(9.67589200e-3f), f2, p23), f2, p01);
+    const int32x4_t   ki  = vshlq_n_s32(vaddq_s32(vcvtnq_s32_f32(kf), vdupq_n_s32(127)), 23);
+    return vmulq_f32(p, vreinterpretq_f32_s32(ki));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_exp_v(float32x4_t x) noexcept {
+    const float32x4_t y = vmulq_f32(x, vdupq_n_f32(1.44269504088896341f));
+    return fast_exp2_v(vmaxq_f32(vdupq_n_f32(-126.0f), vminq_f32(vdupq_n_f32(127.0f), y)));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_log_v(float32x4_t x) noexcept {
+    x = vmaxq_f32(x, vdupq_n_f32(1e-37f));
+    const uint32x4_t xi    = vreinterpretq_u32_f32(x);
+    const int32x4_t  exp_i = vsubq_s32(vreinterpretq_s32_u32(vshrq_n_u32(xi, 23)), vdupq_n_s32(127));
+    float32x4_t e = vcvtq_f32_s32(exp_i);
+    float32x4_t m = vreinterpretq_f32_u32(vorrq_u32(vandq_u32(xi, vdupq_n_u32(0x007FFFFFu)),
+                                                    vdupq_n_u32(0x3F800000u)));
+    const uint32x4_t big = vcgtq_f32(m, vdupq_n_f32(1.41421356237f));
+    m = vbslq_f32(big, vmulq_f32(m, vdupq_n_f32(0.5f)), m);
+    e = vaddq_f32(e, vreinterpretq_f32_u32(vandq_u32(big, vreinterpretq_u32_f32(vdupq_n_f32(1.0f)))));
+
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t u   = vdivq_f32(vsubq_f32(m, one), vaddq_f32(m, one));
+    const float32x4_t u2  = vmulq_f32(u, u);
+    const float32x4_t p   = neon_fmadd_f32x4(
+        neon_fmadd_f32x4(vdupq_n_f32(0.412615965f), u2, vdupq_n_f32(0.666527399f)),
+        u2, vdupq_n_f32(2.000000228f));
+    return neon_fmadd_f32x4(e, vdupq_n_f32(0.69314718056f), vmulq_f32(u, p));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_exp_neg_v(float32x4_t x) noexcept {
+    const float32x4_t y = vmulq_f32(x, vdupq_n_f32(1.44269504088896341f));
+    return fast_exp2_v(vmaxq_f32(vdupq_n_f32(-126.0f), y));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_norm_cdf_v(float32x4_t x) noexcept {
+    const float32x4_t xc  = vmaxq_f32(vdupq_n_f32(-5.5f), vminq_f32(vdupq_n_f32(5.5f), x));
+    const float32x4_t x2  = vmulq_f32(xc, xc);
+    const float32x4_t x4  = vmulq_f32(x2, x2);
+    const float32x4_t p01 = neon_fmadd_f32x4(vdupq_n_f32(3.014651950e-02f), x2, vdupq_n_f32(3.989515676e-01f));
+    const float32x4_t p23 = neon_fmadd_f32x4(vdupq_n_f32(6.409498663e-05f), x2, vdupq_n_f32(4.347991812e-03f));
+    const float32x4_t num = vmulq_f32(xc, neon_fmadd_f32x4(p23, x4, p01));
+    const float32x4_t q01 = neon_fmadd_f32x4(vdupq_n_f32(2.423387404e-01f), x2, vdupq_n_f32(1.0f));
+    const float32x4_t q23 = neon_fmadd_f32x4(vdupq_n_f32(1.517325955e-03f), x2, vdupq_n_f32(2.615207265e-02f));
+    const float32x4_t den = neon_fmadd_f32x4(neon_fmadd_f32x4(vdupq_n_f32(4.107065837e-06f), x4, q23), x4, q01);
+    return vaddq_f32(vdivq_f32(num, den), vdupq_n_f32(0.5f));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_expm1_v(float32x4_t x) noexcept {
+    const float32x4_t x2 = vmulq_f32(x, x);
+    float32x4_t p = neon_fmadd_f32x4(vdupq_n_f32(1.0f / 120.0f), x, vdupq_n_f32(1.0f / 24.0f));
+    p = neon_fmadd_f32x4(p, x, vdupq_n_f32(1.0f / 6.0f));
+    p = neon_fmadd_f32x4(p, x, vdupq_n_f32(0.5f));
+    return neon_fmadd_f32x4(p, x2, x);
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_sincos_quad_v(float32x4_t x, int quad_offset) noexcept {
+    const float32x4_t qf = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(0.63661977236758134308f)));
+    float32x4_t r = neon_fnmadd_f32x4(qf, vdupq_n_f32(1.57079625129699707031f), x);
+    r = neon_fnmadd_f32x4(qf, vdupq_n_f32(7.549789948768648e-8f), r);
+    const float32x4_t r2 = vmulq_f32(r, r);
+
+    float32x4_t sp = neon_fmadd_f32x4(vdupq_n_f32(-1.9515295891e-4f), r2, vdupq_n_f32(8.3321608736e-3f));
+    sp = neon_fmadd_f32x4(sp, r2, vdupq_n_f32(-1.6666654611e-1f));
+    const float32x4_t sin_r = neon_fmadd_f32x4(vmulq_f32(sp, r2), r, r);
+
+    float32x4_t cp = neon_fmadd_f32x4(vdupq_n_f32(2.4433157118e-5f), r2, vdupq_n_f32(-1.3887316255e-3f));
+    cp = neon_fmadd_f32x4(cp, r2, vdupq_n_f32(4.1666645683e-2f));
+    cp = neon_fmadd_f32x4(cp, r2, vdupq_n_f32(-0.5f));
+    const float32x4_t cos_r = neon_fmadd_f32x4(cp, r2, vdupq_n_f32(1.0f));
+
+    const int32x4_t  qi      = vaddq_s32(vcvtnq_s32_f32(qf), vdupq_n_s32(quad_offset));
+    const uint32x4_t use_cos = vreinterpretq_u32_s32(vshrq_n_s32(vshlq_n_s32(qi, 31), 31));
+    const uint32x4_t sign    = vshlq_n_u32(vandq_u32(vreinterpretq_u32_s32(qi), vdupq_n_u32(2u)), 30);
+    const float32x4_t sel    = vbslq_f32(use_cos, cos_r, sin_r);
+    return vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(sel), sign));
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_sin_v(float32x4_t x) noexcept { return fast_sincos_quad_v(x, 0); }
+[[gnu::always_inline]] inline float32x4_t fast_cos_v(float32x4_t x) noexcept { return fast_sincos_quad_v(x, 1); }
+
+[[gnu::always_inline]] inline float32x4_t fast_acos_v(float32x4_t x) noexcept {
+    const float32x4_t xc = vmaxq_f32(vdupq_n_f32(-1.0f), vminq_f32(vdupq_n_f32(1.0f), x));
+    const float32x4_t ax = vabsq_f32(xc);
+    float32x4_t p = vdupq_n_f32(-0.0012624911f);
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32( 0.0066700901f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32(-0.0170881256f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32( 0.0308918810f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32(-0.0501743046f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32( 0.0889789874f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32(-0.2145988016f));
+    p = neon_fmadd_f32x4(p, ax, vdupq_n_f32( 1.5707963050f));
+    const float32x4_t res = vmulq_f32(p, vsqrtq_f32(vsubq_f32(vdupq_n_f32(1.0f), ax)));
+    const uint32x4_t  neg = vcltq_f32(xc, vdupq_n_f32(0.0f));
+    return vbslq_f32(neg, vsubq_f32(vdupq_n_f32(3.14159265358979323846f), res), res);
+}
+
+[[gnu::always_inline]] inline float32x4_t fast_atan2_v(float32x4_t y, float32x4_t x) noexcept {
+    const uint32x4_t  sign_bit = vreinterpretq_u32_f32(vdupq_n_f32(-0.0f));
+    const float32x4_t ax = vabsq_f32(x);
+    const float32x4_t ay = vabsq_f32(y);
+    const float32x4_t mn = vminq_f32(ax, ay);
+    const float32x4_t mx = vmaxq_f32(ax, ay);
+    const float32x4_t t  = vdivq_f32(mn, vmaxq_f32(mx, vdupq_n_f32(1e-30f)));
+    const float32x4_t t2 = vmulq_f32(t, t);
+    float32x4_t p = vdupq_n_f32( 0.0028662257f);
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32(-0.0161657367f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32( 0.0429096138f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32(-0.0752896400f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32( 0.1065626393f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32(-0.1420889944f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32( 0.1999355085f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32(-0.3333314528f));
+    p = neon_fmadd_f32x4(p, t2, vdupq_n_f32( 1.0f));
+    float32x4_t r = vmulq_f32(t, p);
+    const uint32x4_t swap_m = vcgtq_f32(ay, ax);
+    r = vbslq_f32(swap_m, vsubq_f32(vdupq_n_f32(1.57079632679489661923f), r), r);
+    const uint32x4_t neg_x = vcltq_f32(x, vdupq_n_f32(0.0f));
+    r = vbslq_f32(neg_x, vsubq_f32(vdupq_n_f32(3.14159265358979323846f), r), r);
+    return vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(r),
+                                           vandq_u32(vreinterpretq_u32_f32(y), sign_bit)));
+}
+
+} // namespace l01q::quant
 #endif
