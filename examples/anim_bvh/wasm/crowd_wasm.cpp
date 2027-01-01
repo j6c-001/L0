@@ -70,10 +70,37 @@ constexpr std::array<l01q::skel::DistConstraint, 21> kRagConstraints = {{
     {0, 2, 0.65f}   // Hips <-> Head (anti-collapse spine brace)
 }};
 
+// ── Additional L01Q consteval SIMD128 Kernels (Terrain Heightfield & DQ Translation Extract) ──
+inline constexpr auto kTerrainHeightSoa = l01q::compile<R"(
+fn terrain_height_soa(inp: in_rec, out: out_rec, amp: f64, bias: f64) {
+    let h = amp * (0.60 * sin(0.95 * inp.x + 0.35) * cos(0.85 * inp.z)
+                 + 0.40 * sin(1.85 * inp.x - 1.15 * inp.z));
+    out.gy = h + bias;
+}
+)">();
+
+inline constexpr auto kDqTransSoa = l01q::compile<R"(
+fn dq_trans_soa(inp: in_rec, out: out_rec) {
+    let d = dq(vec4(inp.rx, inp.ry, inp.rz, inp.rw), vec4(inp.dx, inp.dy, inp.dz, inp.dw));
+    let p = dq_transform(d, vec3(0.0, 0.0, 0.0));
+    out.wx = p.x; out.wy = p.y; out.wz = p.z;
+}
+)">();
+
+// Compile-time zero-branch / zero-idiv audit on all 6 active L01Q SIMD kernels!
+static_assert(l01q::audit(l01q::skel::detail::kDqMulSoa).branches == 0);
+static_assert(l01q::audit(l01q::skel::detail::kFabrikStepSoa).branches == 0);
+static_assert(l01q::audit(l01q::skel::detail::kVerletStepSoa).branches == 0);
+static_assert(l01q::audit(l01q::skel::detail::kDistConstraintSoa).branches == 0);
+static_assert(l01q::audit(kTerrainHeightSoa).branches == 0 && l01q::audit(kTerrainHeightSoa).idivs == 0);
+static_assert(l01q::audit(kDqTransSoa).branches == 0 && l01q::audit(kDqTransSoa).idivs == 0);
+
 struct CrowdState {
     // SoA local & world Dual Quaternions [bone * kStride + char]
     std::vector<float> lrx, lry, lrz, lrw, ldx, ldy, ldz, ldw;
     std::vector<float> wrx, wry, wrz, wrw, wdx, wdy, wdz, wdw;
+    // SoA extracted world positions scratch [kStride] for L01Q kDqTransSoa
+    std::vector<float> tmp_wx, tmp_wy, tmp_wz;
 
     // SoA leg & arm FABRIK buffers (4 joints each) for Left/Right legs + Left/Right arms
     std::vector<float> l_jx, l_jy, l_jz, l_tx, l_ty, l_tz;
@@ -147,6 +174,9 @@ void ensure_init() {
     g_state.wrz.assign(n_dq, 0.0f); g_state.wrw.assign(n_dq, 1.0f);
     g_state.wdx.assign(n_dq, 0.0f); g_state.wdy.assign(n_dq, 0.0f);
     g_state.wdz.assign(n_dq, 0.0f); g_state.wdw.assign(n_dq, 0.0f);
+    g_state.tmp_wx.assign(kStride, 0.0f);
+    g_state.tmp_wy.assign(kStride, 0.0f);
+    g_state.tmp_wz.assign(kStride, 0.0f);
 
     const std::size_t n_leg = 4 * kStride;
     g_state.l_jx.assign(n_leg, 0.0f); g_state.l_jy.assign(n_leg, 0.0f); g_state.l_jz.assign(n_leg, 0.0f);
@@ -545,20 +575,31 @@ EXPORT_FN void crowd_step(
     g_state.last_fk_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
     g_state.last_lod0 = n_lod0; g_state.last_lod1 = n_lod1; g_state.last_lod2 = n_lod2;
 
-    // 4. Extract world positions for animated characters [0..n_anim-1]
-    for (int c = 0; c < n_anim; ++c) {
-        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
-        float* dst = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
-        for (std::size_t b = 0; b < active_bones; ++b) {
-            const std::size_t si = b * kStride + static_cast<std::size_t>(c);
-            l01q::skel::DualQuatf q{
-                {g_state.wrx[si], g_state.wry[si], g_state.wrz[si], g_state.wrw[si]},
-                {g_state.wdx[si], g_state.wdy[si], g_state.wdz[si], g_state.wdw[si]}
-            };
-            const auto p = anim::dq_translation(q);
-            dst[b * 3 + 0] = p.x;
-            dst[b * 3 + 1] = p.y;
-            dst[b * 3 + 2] = p.z;
+    // 4. Extract world positions via L01Q SIMD128 kDqTransSoa (per bone across active LOD bucket!)
+    if (n_anim > 0) {
+        const std::size_t max_b = (n_lod0 > 0 || !use_lod) ? 128 : ((n_lod1 > 0) ? 68 : 31);
+        for (std::size_t b = 0; b < max_b; ++b) {
+            const int active_c = !use_lod ? n_anim
+                : ((b < 31) ? n_anim : ((b < 68) ? (n_lod0 + n_lod1) : n_lod0));
+            if (active_c <= 0) continue;
+            const std::size_t bo = b * kStride;
+            l01q::run_soa<l01q::SimdF32>(
+                kDqTransSoa, active_c,
+                l01q::soa_fields(
+                    l01q::soa_in<"rx">(g_state.wrx.data() + bo), l01q::soa_in<"ry">(g_state.wry.data() + bo),
+                    l01q::soa_in<"rz">(g_state.wrz.data() + bo), l01q::soa_in<"rw">(g_state.wrw.data() + bo),
+                    l01q::soa_in<"dx">(g_state.wdx.data() + bo), l01q::soa_in<"dy">(g_state.wdy.data() + bo),
+                    l01q::soa_in<"dz">(g_state.wdz.data() + bo), l01q::soa_in<"dw">(g_state.wdw.data() + bo)),
+                l01q::soa_fields(
+                    l01q::soa_out<"wx">(g_state.tmp_wx.data()),
+                    l01q::soa_out<"wy">(g_state.tmp_wy.data()),
+                    l01q::soa_out<"wz">(g_state.tmp_wz.data())));
+            for (int c = 0; c < active_c; ++c) {
+                float* dst = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3 + b * 3;
+                dst[0] = g_state.tmp_wx[static_cast<std::size_t>(c)];
+                dst[1] = g_state.tmp_wy[static_cast<std::size_t>(c)];
+                dst[2] = g_state.tmp_wz[static_cast<std::size_t>(c)];
+            }
         }
     }
 
@@ -856,8 +897,13 @@ EXPORT_FN void crowd_step(
                 g_state.rsim_px[dst] = g_state.rag_px[src];
                 g_state.rsim_py[dst] = g_state.rag_py[src];
                 g_state.rsim_pz[dst] = g_state.rag_pz[src];
-                g_state.rsim_gy[dst] = terrain_height(g_state.rag_x[src], g_state.rag_z[src], terrain_amp) + 0.04f;
             }
+            // Evaluate terrain heightfield beneath all ragdoll particles via L01Q SIMD128 kTerrainHeightSoa!
+            l01q::run_soa<l01q::SimdF32>(
+                kTerrainHeightSoa, n_rag,
+                l01q::soa_fields(l01q::soa_in<"x">(g_state.rsim_x.data() + off), l01q::soa_in<"z">(g_state.rsim_z.data() + off)),
+                l01q::soa_fields(l01q::soa_out<"gy">(g_state.rsim_gy.data() + off)),
+                static_cast<double>(terrain_amp), 0.04);
         }
         const l01q::skel::RagdollSoA rag{
             g_state.rsim_x.data(), g_state.rsim_y.data(), g_state.rsim_z.data(),

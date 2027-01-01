@@ -129,7 +129,7 @@
     </div>
     <div id="kpanel" class="kpanel">
       <h4>
-        <span>Active L01Q Kernels (13 lines &rarr; WASM SIMD128)</span>
+        <span>Active L01Q Kernels (6 kernels &rarr; WASM SIMD128)</span>
         <button id="btnCloseK" style="padding:2px 7px;font-size:10px">Close</button>
       </h4>
       <p>Compiled at C++ <code>consteval</code> time via <code>l01q::run_soa&lt;l01q::SimdF32&gt;</code> &mdash; 4-wide WASM SIMD128 here, 8-wide AVX2 / 4-wide ARM64 NEON natively (0 branches, 0 integer divides).</p>
@@ -167,11 +167,21 @@
           <span id="kRagTag" class="ktag">Idle</span>
           <a href="https://github.com/j6c-001/L01Q/blob/main/include/l01q/skeleton.h#L473" target="_blank" rel="noopener">skeleton.h &#8599;</a>
         </div>
-        <pre><span class="kw">fn</span> <span class="fn">verlet_step</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>, damp: <span class="ty">f64</span>, g_dt2: <span class="ty">f64</span>, gd: <span class="ty">f64</span>) {
-    <span class="kw">let</span> vx = (inp.x - inp.px) * damp; <span class="kw">let</span> vy = (inp.y - inp.py) * damp + g_dt2;
-    <span class="kw">let</span> vz = (inp.z - inp.pz) * damp; <span class="kw">let</span> ny = inp.y + vy;
-    <span class="kw">let</span> hit = ny &lt; inp.gy; <span class="cmt">// branchless Op::Select terrain bounce + friction</span>
-    out.oy = <span class="kw">if</span> hit { inp.gy } <span class="kw">else</span> { ny }; ...
+        <pre><span class="kw">fn</span> <span class="fn">verlet_step</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>, damp: <span class="ty">f64</span>, g_dt2: <span class="ty">f64</span>, gd: <span class="ty">f64</span>) { ... }
+<span class="kw">fn</span> <span class="fn">dist_constraint</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>, rest_len: <span class="ty">f64</span>) { ... }</pre>
+      </div>
+      <div class="kcard">
+        <div class="khead">
+          <b>4. DQ Pose Extract &amp; Terrain Heightfield (SIMD128)</b>
+          <span class="ktag">0 branches</span>
+          <a href="https://github.com/j6c-001/L01Q/blob/main/examples/anim_bvh/wasm/crowd_wasm.cpp#L60" target="_blank" rel="noopener">crowd_wasm.cpp &#8599;</a>
+        </div>
+        <pre><span class="kw">fn</span> <span class="fn">dq_trans_soa</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>) {
+    <span class="kw">let</span> p = <span class="fn">dq_transform</span>(<span class="fn">dq</span>(<span class="fn">vec4</span>(inp.rx..rw), <span class="fn">vec4</span>(inp.dx..dw)), <span class="fn">vec3</span>(0,0,0));
+    out.wx = p.x; out.wy = p.y; out.wz = p.z;
+}
+<span class="kw">fn</span> <span class="fn">terrain_height_soa</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>, amp: <span class="ty">f64</span>, bias: <span class="ty">f64</span>) {
+    out.gy = amp * (0.60 * <span class="fn">sin</span>(0.95*inp.x+0.35)*<span class="fn">cos</span>(0.85*inp.z) + 0.40*<span class="fn">sin</span>(1.85*inp.x-1.15*inp.z)) + bias;
 }</pre>
       </div>
     </div>
