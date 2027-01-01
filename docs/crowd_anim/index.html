@@ -88,7 +88,13 @@
     <button id="btnHud" class="hud-btn" title="Toggle HUD (Shift)">HUD [Shift]</button>
     <div id="hud" class="hud">
       <h3>128-Bone SIMD Crowd <span style="font-size:10px;color:var(--muted);font-weight:400">WASM SIMD128</span></h3>
-      <div class="row"><label>Characters</label><input id="slChars" type="range" min="1" max="512" value="101"><span id="vChars" class="val">101</span></div>
+      <div class="row"><label>Characters</label><input id="slChars" type="range" min="1" max="10000" value="101"><span id="vChars" class="val">101</span></div>
+      <div class="toggles" style="margin:2px 0 6px">
+        <button class="preset" data-n="101">101</button>
+        <button class="preset" data-n="1000">1K</button>
+        <button class="preset" data-n="5000">5K</button>
+        <button class="preset" data-n="10000">10K</button>
+      </div>
       <div class="row"><label>Terrain</label><input id="slTerr" type="range" min="0" max="120" value="65"><span id="vTerr" class="val">0.65</span></div>
       <div class="row"><label>Speed</label><input id="slSpd" type="range" min="0" max="200" value="75"><span id="vSpd" class="val">0.8x</span></div>
       <div class="toggles">
@@ -123,8 +129,8 @@
         <span><i class="dot" style="background:#fbbf24"></i>LOD1 68b</span>
         <span><i class="dot" style="background:#f472b6"></i>LOD2 31b</span>
         <span><i class="dot" style="background:#fb7185"></i>Ragdoll</span>
+        <span><i class="dot" style="background:#a78bfa"></i>Get-Up</span>
         <span><i class="dot" style="background:#34d399"></i>4-Limb IK</span>
-        <span><i class="dot" style="background:#f97316"></i>Target / Blast</span>
       </div>
     </div>
     <div id="kpanel" class="kpanel">
@@ -246,6 +252,10 @@ const toggleKernels = () => { const open = kpanel.classList.toggle('open'); btnK
 btnKernels.onclick = toggleKernels;
 btnCloseK.onclick  = toggleKernels;
 slChars.oninput = () => vChars.textContent = slChars.value;
+document.querySelectorAll('.preset').forEach(b => b.onclick = () => {
+  slChars.value = b.dataset.n; vChars.textContent = b.dataset.n;
+  if (parseInt(b.dataset.n, 10) >= 1000 && dist < 18) dist = 26;
+});
 slTerr.oninput  = () => vTerr.textContent  = (slTerr.value / 100).toFixed(2);
 slSpd.oninput   = () => vSpd.textContent   = (slSpd.value / 100).toFixed(1) + 'x';
 
@@ -343,7 +353,9 @@ createCrowdAnimModule().then(M => {
   function frame(ts) {
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
-    simT += dt * (slSpd.value / 100);
+    // Always advance simT at least 1/60s when getting up or ragdolling even if Speed slider is 0
+    const spdScale = (slSpd.value / 100);
+    simT += dt * (spdScale > 0.01 ? spdScale : 1.0);
     fpsAcc += 1 / Math.max(1e-4, dt);
     if (++fpsCnt >= 15) {
       fpsBadge.textContent = Math.round(fpsAcc / fpsCnt) + ' FPS';
@@ -417,24 +429,37 @@ createCrowdAnimModule().then(M => {
     }
     ctx.stroke();
 
-    // Draw skeletons batched by LOD color (tier 3 = active PBD ragdolls in rose-red!)
+    // Draw skeletons batched by tier (0=LOD0 cyan, 1=LOD1 amber, 2=LOD2 magenta, 3=Ragdoll rose, 4=Get-Up violet!)
+    // For huge crowds (>450), draw full articulated bones for the closest/active 450 and fast 3-line silhouettes for the rest so Canvas2D stays 60 FPS even at 10,000 chars!
     const lodOff = M._crowd_lods_ptr();
-    const colors = ['#38bdf8', '#fbbf24', '#f472b6', '#fb7185'];
-    const lodCounts = [128, 68, 31, 31];
+    const colors = ['#38bdf8', '#fbbf24', '#f472b6', '#fb7185', '#a78bfa'];
+    const lodCounts = [128, 68, 31, 31, 31];
+    const fullDrawLimit = 450;
 
-    for (let tier = 3; tier >= 0; --tier) {
+    for (let tier = 4; tier >= 0; --tier) {
       ctx.strokeStyle = colors[tier];
-      ctx.lineWidth = tier === 0 ? 2.0 : (tier === 3 ? 2.2 : (tier === 1 ? 1.4 : 1.0));
+      ctx.lineWidth = (tier === 0 || tier === 3 || tier === 4) ? 2.1 : (tier === 1 ? 1.4 : 1.0);
       ctx.beginPath();
       const maxB = lodCounts[tier];
       for (let c = 0; c < nChars; ++c) {
         if (heapU[lodOff + c] !== tier) continue;
         const base = posOff + c * 128 * 3;
-        for (let b = 1; b < maxB; ++b) {
-          const p = parents[b];
-          const p1 = proj(heapF[base + p*3], heapF[base + p*3 + 1], heapF[base + p*3 + 2]);
-          const p2 = proj(heapF[base + b*3], heapF[base + b*3 + 1], heapF[base + b*3 + 2]);
-          if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
+        if (c < fullDrawLimit || tier === 0 || tier === 3 || tier === 4) {
+          for (let b = 1; b < maxB; ++b) {
+            const p = parents[b];
+            const p1 = proj(heapF[base + p*3], heapF[base + p*3 + 1], heapF[base + p*3 + 2]);
+            const p2 = proj(heapF[base + b*3], heapF[base + b*3 + 1], heapF[base + b*3 + 2]);
+            if (p1 && p2) { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); }
+          }
+        } else {
+          // Fast silhouette for distant 450..10,000 LOD2 crowd (spine + legs)
+          const pH = proj(heapF[base], heapF[base+1], heapF[base+2]);
+          const pT = proj(heapF[base+18], heapF[base+19], heapF[base+20]);
+          const pL = proj(heapF[base+27], heapF[base+28], heapF[base+29]);
+          const pR = proj(heapF[base+42], heapF[base+43], heapF[base+44]);
+          if (pH && pT) { ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pT[0], pT[1]); }
+          if (pH && pL) { ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pL[0], pL[1]); }
+          if (pH && pR) { ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pR[0], pR[1]); }
         }
       }
       ctx.stroke();
@@ -477,7 +502,8 @@ createCrowdAnimModule().then(M => {
     ctx.lineWidth = dist < 8 ? 2.8 : 1.9;
     ctx.beginPath();
     const ikPairs = [[7,8],[8,9],[9,10],[12,13],[13,14],[14,15],[18,19],[19,20],[20,21],[25,26],[26,27],[27,28]];
-    for (let c = 0; c < ikVis; ++c) {
+    for (let c = 0; c < Math.min(ikVis, 250); ++c) {
+      if (heapU[lodOff + c] === 4) continue; // don't overwrite violet Get-Up blend with green IK!
       const base = posOff + c * 128 * 3;
       for (let k = 0; k < ikPairs.length; ++k) {
         const a = ikPairs[k][0], b = ikPairs[k][1];

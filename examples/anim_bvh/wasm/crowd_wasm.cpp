@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr int kMaxChars = 1024;
+constexpr int kMaxChars = 10000;
 constexpr std::size_t kBones = anim::kRig128Bones;
 constexpr std::size_t kStride = kMaxChars;
 constexpr std::size_t kRagParticles = 15;
@@ -131,10 +131,11 @@ struct CrowdState {
     // Per-character smoothed aim yaw & pitch (eliminates any snapping when aim target enters/leaves front cone!)
     std::vector<float> char_aim_yaw, char_aim_pitch;
     std::vector<uint8_t> char_aim_init;
-    // Compact contiguous ragdoll SoA scratch for SIMD step_ragdoll_crowd
+    // Compact contiguous ragdoll SoA scratch & LOD partition scratch (heap-allocated for 10K chars!)
     std::vector<float> rsim_x, rsim_y, rsim_z, rsim_px, rsim_py, rsim_pz, rsim_gy;
-    std::vector<int> rag_ids;
+    std::vector<int> rag_ids, b0_ids, b1_ids, b2_ids;
     int ragdoll_count = 0;
+    int getup_count = 0;
 
     // Active grenade & shockwave visual state [9]:
     // [0]=gren_active, [1..3]=gren_xyz, [4]=blast_timer (0..1), [5..7]=blast_xyz, [8]=blast_radius
@@ -202,6 +203,9 @@ void ensure_init() {
     g_state.char_aim_pitch.assign(kMaxChars, -0.18f);
     g_state.char_aim_init.assign(kMaxChars, 0);
     g_state.rag_ids.assign(kMaxChars, 0);
+    g_state.b0_ids.assign(kMaxChars, 0);
+    g_state.b1_ids.assign(kMaxChars, 0);
+    g_state.b2_ids.assign(kMaxChars, 0);
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
@@ -410,8 +414,7 @@ EXPORT_FN void crowd_step(
     }
 
     // 1. Partition characters into contiguous buckets: [LOD0 | LOD1 | LOD2 | RAGDOLL]!
-    std::array<int, kMaxChars> b0{}, b1{}, b2{};
-    int n_lod0 = 0, n_lod1 = 0, n_lod2 = 0, n_rag = 0;
+    int n_lod0 = 0, n_lod1 = 0, n_lod2 = 0, n_rag = 0, n_getup = 0;
     const float ref_x = cam_lod ? cam_x : 0.0f;
     const float ref_z = cam_lod ? cam_z : 0.0f;
 
@@ -420,12 +423,14 @@ EXPORT_FN void crowd_step(
             g_state.rag_ids[n_rag++] = id;
             continue;
         }
-        // Advance get-up blend timer for recovering characters (state 2 -> 0 over 1.35s)
+        // Advance get-up blend timer for recovering characters (state 2 -> 0 over 1.8s)
         if (g_state.char_ragdoll[id] == 2) {
-            g_state.char_getup_t[id] += dt_t / 1.35f;
+            g_state.char_getup_t[id] += dt_t / 1.80f;
             if (g_state.char_getup_t[id] >= 1.0f) {
                 g_state.char_getup_t[id] = 1.0f;
                 g_state.char_ragdoll[id] = 0;
+            } else {
+                ++n_getup;
             }
         }
         const float rad = g_state.char_radius[id];
@@ -435,26 +440,27 @@ EXPORT_FN void crowd_step(
         const float wz = rad * std::sin(theta);
 
         if (!use_lod) {
-            b0[n_lod0++] = id;
+            g_state.b0_ids[n_lod0++] = id;
         } else if (cam_lod) {
             const float dx = wx - ref_x, dz = wz - ref_z;
             const float d2 = dx * dx + dz * dz;
-            if (d2 < 7.5f * 7.5f)       b0[n_lod0++] = id;
-            else if (d2 < 14.0f * 14.0f) b1[n_lod1++] = id;
-            else                         b2[n_lod2++] = id;
+            if (d2 < 7.5f * 7.5f)        g_state.b0_ids[n_lod0++] = id;
+            else if (d2 < 14.0f * 14.0f) g_state.b1_ids[n_lod1++] = id;
+            else                         g_state.b2_ids[n_lod2++] = id;
         } else {
-            if (id < 16)       b0[n_lod0++] = id;
-            else if (id < 96)  b1[n_lod1++] = id;
-            else               b2[n_lod2++] = id;
+            if (id < 16)       g_state.b0_ids[n_lod0++] = id;
+            else if (id < 96)  g_state.b1_ids[n_lod1++] = id;
+            else               g_state.b2_ids[n_lod2++] = id;
         }
     }
 
     const int n_anim = n_lod0 + n_lod1 + n_lod2;
     g_state.ragdoll_count = n_rag;
+    g_state.getup_count = n_getup;
     int slot = 0;
-    for (int k = 0; k < n_lod0; ++k) { g_state.slot_to_char[slot] = b0[k];              g_state.char_lod[slot++] = 0; }
-    for (int k = 0; k < n_lod1; ++k) { g_state.slot_to_char[slot] = b1[k];              g_state.char_lod[slot++] = 1; }
-    for (int k = 0; k < n_lod2; ++k) { g_state.slot_to_char[slot] = b2[k];              g_state.char_lod[slot++] = 2; }
+    for (int k = 0; k < n_lod0; ++k) { g_state.slot_to_char[slot] = g_state.b0_ids[k]; g_state.char_lod[slot++] = (g_state.char_ragdoll[g_state.b0_ids[k]] == 2) ? 4 : 0; }
+    for (int k = 0; k < n_lod1; ++k) { g_state.slot_to_char[slot] = g_state.b1_ids[k]; g_state.char_lod[slot++] = (g_state.char_ragdoll[g_state.b1_ids[k]] == 2) ? 4 : 1; }
+    for (int k = 0; k < n_lod2; ++k) { g_state.slot_to_char[slot] = g_state.b2_ids[k]; g_state.char_lod[slot++] = (g_state.char_ragdoll[g_state.b2_ids[k]] == 2) ? 4 : 2; }
     for (int k = 0; k < n_rag;  ++k) { g_state.slot_to_char[slot] = g_state.rag_ids[k]; g_state.char_lod[slot++] = 3; }
 
     // 2. Procedural locomotion (Walk vs Idle) + gait + finger curl for ANIMATED characters [0..n_anim-1]
@@ -497,7 +503,7 @@ EXPORT_FN void crowd_step(
             g_state.hero_pos[2] = wz;
         }
 
-        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+        const std::size_t active_bones = (c < n_lod0) ? 128 : ((c < n_lod0 + n_lod1) ? 68 : 31);
 
         // Root (0): world locomotion + heading yaw + hip bob / idle breath
         write_local_bone(c, 0, 0.04f * cs, heading_yaw + 0.06f * s, 0.03f * s,
@@ -676,13 +682,13 @@ EXPORT_FN void crowd_step(
                     desired_pitch = std::clamp(std::atan2(tdy, std::max(horiz, 0.1f)), -kMaxPitch, kMaxPitch);
                 }
 
-                // Smoothly blend aim yaw & pitch (exponential damping — NEVER snaps when target leaves cone!)
+                // Smoothly blend aim yaw & pitch (visible ~0.45s time constant — NEVER snaps when target leaves cone!)
                 if (!g_state.char_aim_init[id]) {
                     g_state.char_aim_yaw[id] = desired_yaw;
                     g_state.char_aim_pitch[id] = desired_pitch;
                     g_state.char_aim_init[id] = 1;
                 } else {
-                    const float alpha = 1.0f - std::exp(-6.5f * dt_t);
+                    const float alpha = 1.0f - std::exp(-2.2f * dt_t);
                     float err_y = desired_yaw - g_state.char_aim_yaw[id];
                     while (err_y >  3.14159265f) err_y -= 6.28318530f;
                     while (err_y < -3.14159265f) err_y += 6.28318530f;
@@ -769,7 +775,7 @@ EXPORT_FN void crowd_step(
 
                 // Wrap hand/finger bones cleanly around the rifle foregrip (left) and pistol grip (right)
                 // so fingers visibly curl around the gun at both LOD1 (meta+prox) and LOD0 (all 4 segments)!
-                const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+                const std::size_t active_bones = (c < n_lod0) ? 128 : ((c < n_lod0 + n_lod1) ? 68 : 31);
                 auto place_hand_detail = [&](std::size_t wrist_b, std::size_t hand_b, std::size_t thumb_b, std::size_t tip_b,
                                              std::size_t meta_start, std::size_t prox_start, std::size_t mid_start, std::size_t dist_start,
                                              bool is_left) {
@@ -840,7 +846,7 @@ EXPORT_FN void crowd_step(
 
         float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
         const float* gp = g_state.getup_pose.data() + static_cast<std::size_t>(id) * 31 * 3;
-        const std::size_t active_bones = (g_state.char_lod[c] == 0) ? 128 : ((g_state.char_lod[c] == 1) ? 68 : 31);
+        const std::size_t active_bones = (c < n_lod0) ? 128 : ((c < n_lod0 + n_lod1) ? 68 : 31);
 
         // Save delta on wrists before blending so LOD0/LOD1 fingers follow smoothly
         const float prev_lw[3] = {rp[20*3], rp[20*3+1], rp[20*3+2]};
@@ -962,10 +968,10 @@ EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
 
 EXPORT_FN const char* crowd_stats_json() {
-    char buf[320];
+    char buf[340];
     std::snprintf(buf, sizeof(buf),
-        "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"rag_us\":%.1f,\"ragdoll\":%d,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
-        g_state.last_fk_us, g_state.last_ik_us, g_state.last_rag_us, g_state.ragdoll_count,
+        "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"rag_us\":%.1f,\"ragdoll\":%d,\"getup\":%d,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
+        g_state.last_fk_us, g_state.last_ik_us, g_state.last_rag_us, g_state.ragdoll_count, g_state.getup_count,
         g_state.last_bones_eval, g_state.last_lod0, g_state.last_lod1, g_state.last_lod2);
     g_json_buf = buf;
     return g_json_buf.c_str();
