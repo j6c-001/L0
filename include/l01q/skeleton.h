@@ -70,6 +70,20 @@ constexpr bool is_topologically_sorted(std::span<const int32_t> parents) noexcep
     return true;
 }
 
+/// Returns true iff `parents` is topologically sorted and every LOD bone count in
+/// `lod_bone_counts` (e.g. {64, 40, 16} for LOD0/LOD1/LOD2) is a valid prefix of `parents`.
+constexpr bool is_lod_prefix_valid(
+    std::span<const int32_t> parents,
+    std::span<const std::size_t> lod_bone_counts) noexcept {
+    if (!is_topologically_sorted(parents)) return false;
+    std::size_t prev = parents.size();
+    for (std::size_t count : lod_bone_counts) {
+        if (count > prev) return false;
+        prev = count;
+    }
+    return true;
+}
+
 // ── Low-Level Transform Multiplies (auto-vectorize to 4-wide FMA) ─────────────
 
 [[gnu::always_inline]] inline void mul_mat4(
@@ -299,6 +313,31 @@ inline void eval_fk_dq_crowd(
                     l01q::soa_out<"dz">(world.dz + wo), l01q::soa_out<"dw">(world.dw + wo)));
         }
     }
+}
+
+/// Prefix-truncated LOD + Update-Rate Optimization (URO) wrapper over `eval_fk_dq_crowd`.
+/// - `lod_bone_count`: evaluates only bones `0..lod_bone_count-1` (requires prefix-ordered LOD rig).
+/// - `char_offset` / `num_chars`: optionally updates a sub-slice of a crowd bucket per frame (URO).
+template <typename VecT = l01q::SimdF32>
+inline void eval_fk_dq_crowd_lod(
+    const ConstDualQuatSoA& local,
+    const DualQuatSoA& world,
+    std::span<const int32_t> parents,
+    std::size_t lod_bone_count,
+    int num_chars,
+    int char_offset = 0) noexcept {
+    if (lod_bone_count == 0 || num_chars <= 0) return;
+    const std::size_t clamped = lod_bone_count < parents.size() ? lod_bone_count : parents.size();
+    const std::size_t off = static_cast<std::size_t>(char_offset);
+    const ConstDualQuatSoA loc_slice{
+        local.rx + off, local.ry + off, local.rz + off, local.rw + off,
+        local.dx + off, local.dy + off, local.dz + off, local.dw + off, local.stride
+    };
+    const DualQuatSoA wrd_slice{
+        world.rx + off, world.ry + off, world.rz + off, world.rw + off,
+        world.dx + off, world.dy + off, world.dz + off, world.dw + off, world.stride
+    };
+    eval_fk_dq_crowd<VecT>(loc_slice, wrd_slice, parents.first(clamped), num_chars);
 }
 
 #endif // L01Q_HAS_ANIM
