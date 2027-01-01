@@ -23,6 +23,52 @@ namespace {
 constexpr int kMaxChars = 1024;
 constexpr std::size_t kBones = anim::kRig128Bones;
 constexpr std::size_t kStride = kMaxChars;
+constexpr std::size_t kRagParticles = 15;
+
+// 15-particle humanoid ragdoll mapped onto core rig_128 bones
+constexpr std::array<std::size_t, kRagParticles> kRagBones = {
+    0,  // 0: Hips
+    3,  // 1: Chest
+    5,  // 2: Head
+    7,  // 3: L_Hip
+    8,  // 4: L_Knee
+    9,  // 5: L_Ankle
+    12, // 6: R_Hip
+    13, // 7: R_Knee
+    14, // 8: R_Ankle
+    18, // 9: L_Shoulder
+    19, // 10: L_Elbow
+    20, // 11: L_Wrist
+    25, // 12: R_Shoulder
+    26, // 13: R_Elbow
+    27  // 14: R_Wrist
+};
+
+// 14 anatomical bone lengths + 7 structural torso/pelvis/neck cross-braces
+constexpr std::array<l01q::skel::DistConstraint, 21> kRagConstraints = {{
+    {0, 1, 0.41f},  // Hips -> Chest
+    {1, 2, 0.24f},  // Chest -> Head
+    {0, 3, 0.11f},  // Hips -> L_Hip
+    {3, 4, 0.43f},  // L_Hip -> L_Knee
+    {4, 5, 0.42f},  // L_Knee -> L_Ankle
+    {0, 6, 0.11f},  // Hips -> R_Hip
+    {6, 7, 0.43f},  // R_Hip -> R_Knee
+    {7, 8, 0.42f},  // R_Knee -> R_Ankle
+    {1, 9, 0.22f},  // Chest -> L_Shoulder
+    {9, 10, 0.28f}, // L_Shoulder -> L_Elbow
+    {10, 11, 0.25f},// L_Elbow -> L_Wrist
+    {1, 12, 0.22f}, // Chest -> R_Shoulder
+    {12, 13, 0.28f},// R_Shoulder -> R_Elbow
+    {13, 14, 0.25f},// R_Elbow -> R_Wrist
+    // Structural cross-braces (keep torso & pelvis rigid while limbs flop freely)
+    {3, 6, 0.20f},  // L_Hip <-> R_Hip
+    {9, 12, 0.40f}, // L_Shoulder <-> R_Shoulder
+    {3, 12, 0.54f}, // L_Hip <-> R_Shoulder
+    {6, 9, 0.54f},  // R_Hip <-> L_Shoulder
+    {2, 9, 0.26f},  // Head <-> L_Shoulder
+    {2, 12, 0.26f}, // Head <-> R_Shoulder
+    {0, 2, 0.65f}   // Hips <-> Head (anti-collapse spine brace)
+}};
 
 struct CrowdState {
     // SoA local & world Dual Quaternions [bone * kStride + char]
@@ -48,12 +94,18 @@ struct CrowdState {
     std::vector<uint8_t> char_lod;
     std::vector<int> slot_to_char;
     std::vector<float> char_radius, char_angle0, char_speed, char_phase;
+    // PBD / Verlet Ragdoll SoA buffers [particle * kStride + char]
+    std::vector<float> rag_x, rag_y, rag_z, rag_px, rag_py, rag_pz, rag_gy;
+    bool ragdoll_active = false;
+    int ragdoll_chars = 0;
+
     // Accumulated locomotion time (freezes cleanly when switched to Idle!)
     float walk_time = 0.0f;
     float last_t = 0.0f;
 
     double last_fk_us = 0.0;
     double last_ik_us = 0.0;
+    double last_rag_us = 0.0;
     int last_bones_eval = 0;
     int last_lod0 = 0, last_lod1 = 0, last_lod2 = 0;
     bool initialized = false;
@@ -90,6 +142,11 @@ void ensure_init() {
     g_state.la_tx.assign(kStride, 0.0f); g_state.la_ty.assign(kStride, 0.0f); g_state.la_tz.assign(kStride, 0.0f);
     g_state.ra_jx.assign(n_leg, 0.0f); g_state.ra_jy.assign(n_leg, 0.0f); g_state.ra_jz.assign(n_leg, 0.0f);
     g_state.ra_tx.assign(kStride, 0.0f); g_state.ra_ty.assign(kStride, 0.0f); g_state.ra_tz.assign(kStride, 0.0f);
+
+    const std::size_t n_rag = kRagParticles * kStride;
+    g_state.rag_x.assign(n_rag, 0.0f);  g_state.rag_y.assign(n_rag, 0.0f);  g_state.rag_z.assign(n_rag, 0.0f);
+    g_state.rag_px.assign(n_rag, 0.0f); g_state.rag_py.assign(n_rag, 0.0f); g_state.rag_pz.assign(n_rag, 0.0f);
+    g_state.rag_gy.assign(n_rag, 0.0f);
 
     g_state.render_pos.assign(static_cast<std::size_t>(kMaxChars) * kBones * 3, 0.0f);
     g_state.rifle_pos.assign(static_cast<std::size_t>(kMaxChars) * 6, 0.0f);
@@ -138,6 +195,58 @@ EXPORT_FN void crowd_init() {
     ensure_init();
 }
 
+EXPORT_FN void crowd_trigger_ragdoll(int enable, int num_chars, float blast_strength) {
+    ensure_init();
+    num_chars = std::clamp(num_chars, 1, kMaxChars);
+    if (!enable) {
+        g_state.ragdoll_active = false;
+        g_state.last_rag_us = 0.0;
+        return;
+    }
+
+    const bool fresh = !g_state.ragdoll_active || g_state.ragdoll_chars != num_chars;
+    g_state.ragdoll_active = true;
+    g_state.ragdoll_chars = num_chars;
+
+    const float bx = g_state.aim_target[0];
+    const float by = g_state.aim_target[1] - 0.9f;
+    const float bz = g_state.aim_target[2];
+    const float dt_imp = 1.0f / 60.0f;
+
+    for (int c = 0; c < num_chars; ++c) {
+        const float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+        const float hx = fresh ? rp[0] : g_state.rag_x[static_cast<std::size_t>(c)];
+        const float hy = fresh ? rp[1] : g_state.rag_y[static_cast<std::size_t>(c)];
+        const float hz = fresh ? rp[2] : g_state.rag_z[static_cast<std::size_t>(c)];
+
+        float dx = hx - bx, dy = hy - by, dz = hz - bz;
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float invd = (dist > 0.1f) ? (1.0f / dist) : 1.0f;
+        const float falloff = blast_strength / (1.0f + 0.18f * dist);
+        const float vx_base = dx * invd * falloff;
+        const float vy_base = (0.65f + 0.35f * std::max(0.0f, dy * invd)) * falloff;
+        const float vz_base = dz * invd * falloff;
+
+        for (std::size_t p = 0; p < kRagParticles; ++p) {
+            const std::size_t idx = p * kStride + static_cast<std::size_t>(c);
+            if (fresh) {
+                const std::size_t b = kRagBones[p];
+                g_state.rag_x[idx] = rp[b * 3 + 0];
+                g_state.rag_y[idx] = rp[b * 3 + 1];
+                g_state.rag_z[idx] = rp[b * 3 + 2];
+                g_state.rag_px[idx] = g_state.rag_x[idx];
+                g_state.rag_py[idx] = g_state.rag_y[idx];
+                g_state.rag_pz[idx] = g_state.rag_z[idx];
+            }
+            // Add slight per-particle spin/tumble variation so bodies flip realistically
+            const float spin = (p == 2 ? 1.35f : (p == 5 || p == 8 ? 0.65f : 1.0f));
+            g_state.rag_px[idx] -= vx_base * spin * dt_imp;
+            g_state.rag_py[idx] -= vy_base * spin * dt_imp;
+            g_state.rag_pz[idx] -= vz_base * spin * dt_imp;
+        }
+    }
+}
+
 EXPORT_FN void crowd_step(
     float t, int num_chars, int use_lod, int use_ik, int is_walking, int cam_lod,
     float terrain_amp, float cam_x, float cam_z,
@@ -146,10 +255,8 @@ EXPORT_FN void crowd_step(
     num_chars = std::clamp(num_chars, 1, kMaxChars);
 
     // Advance locomotion clock only when walking (switching to Idle freezes position cleanly!)
-    const float dt_t = std::max(0.0f, t - g_state.last_t);
+    const float dt_t = std::clamp(t - g_state.last_t, 0.001f, 0.033f);
     g_state.last_t = t;
-    if (is_walking) g_state.walk_time += dt_t;
-    const float wt = g_state.walk_time;
 
     // Update 3D aim target orb (manual user-placed or auto-orbiting)
     if (manual_aim) {
@@ -161,6 +268,62 @@ EXPORT_FN void crowd_step(
         g_state.aim_target[1] = 1.65f + 0.65f * std::sin(t * 1.15f);
         g_state.aim_target[2] = 2.8f * std::cos(t * 0.45f);
     }
+
+    // ── Active PBD / Verlet Ragdoll Path ──────────────────────────────────────
+    if (g_state.ragdoll_active) {
+        const int rc = std::min(num_chars, g_state.ragdoll_chars);
+        for (std::size_t p = 0; p < kRagParticles; ++p) {
+            const std::size_t off = p * kStride;
+            for (int c = 0; c < rc; ++c) {
+                g_state.rag_gy[off + static_cast<std::size_t>(c)] =
+                    terrain_height(g_state.rag_x[off + static_cast<std::size_t>(c)],
+                                   g_state.rag_z[off + static_cast<std::size_t>(c)], terrain_amp) + 0.04f;
+            }
+        }
+        const l01q::skel::RagdollSoA rag{
+            g_state.rag_x.data(), g_state.rag_y.data(), g_state.rag_z.data(),
+            g_state.rag_px.data(), g_state.rag_py.data(), g_state.rag_pz.data(),
+            g_state.rag_gy.data(), kStride};
+        const auto r0 = std::chrono::steady_clock::now();
+        l01q::skel::step_ragdoll_crowd<l01q::SimdF32>(rag, kRagParticles, kRagConstraints, rc, dt_t, -9.81f, 0.992f, 0.42f, 5);
+        const auto r1 = std::chrono::steady_clock::now();
+        g_state.last_rag_us = std::chrono::duration<double, std::micro>(r1 - r0).count();
+        g_state.last_fk_us = 0.0;
+        g_state.last_ik_us = 0.0;
+        g_state.last_bones_eval = rc * static_cast<int>(kRagParticles);
+        g_state.last_lod0 = 0; g_state.last_lod1 = 0; g_state.last_lod2 = rc;
+
+        // Map 15 simulated particles back into render_pos (31-bone LOD2 skeleton for crisp drawing)
+        for (int c = 0; c < rc; ++c) {
+            g_state.char_lod[c] = 2;
+            g_state.char_aiming[c] = 0;
+            float* rp = g_state.render_pos.data() + static_cast<std::size_t>(c) * kBones * 3;
+            for (std::size_t p = 0; p < kRagParticles; ++p) {
+                const std::size_t idx = p * kStride + static_cast<std::size_t>(c);
+                const std::size_t b = kRagBones[p];
+                rp[b * 3 + 0] = g_state.rag_x[idx];
+                rp[b * 3 + 1] = g_state.rag_y[idx];
+                rp[b * 3 + 2] = g_state.rag_z[idx];
+            }
+            auto lerp_b = [&](std::size_t dst_b, std::size_t a, std::size_t b, float w) {
+                for (int k = 0; k < 3; ++k) rp[dst_b * 3 + k] = rp[a * 3 + k] + (rp[b * 3 + k] - rp[a * 3 + k]) * w;
+            };
+            lerp_b(1, 0, 3, 0.33f); lerp_b(2, 0, 3, 0.67f);
+            lerp_b(4, 3, 5, 0.50f); lerp_b(6, 3, 5, 1.35f);
+            lerp_b(10, 8, 9, 1.18f); lerp_b(11, 8, 9, 1.28f);
+            lerp_b(15, 13, 14, 1.18f); lerp_b(16, 13, 14, 1.28f);
+            lerp_b(17, 3, 18, 0.45f); lerp_b(21, 19, 20, 1.25f); lerp_b(22, 19, 20, 1.15f); lerp_b(23, 19, 20, 1.38f);
+            lerp_b(24, 3, 25, 0.45f); lerp_b(28, 26, 27, 1.25f); lerp_b(29, 26, 27, 1.15f); lerp_b(30, 26, 27, 1.38f);
+            if (g_state.slot_to_char[c] == 0) {
+                g_state.hero_pos[0] = rp[0]; g_state.hero_pos[1] = rp[1]; g_state.hero_pos[2] = rp[2];
+            }
+        }
+        return;
+    }
+
+    g_state.last_rag_us = 0.0;
+    if (is_walking) g_state.walk_time += dt_t;
+    const float wt = g_state.walk_time;
 
     // 1. Dynamic LOD bucketing (Camera-Relative or Origin-Relative) into contiguous SoA slots!
     std::array<int, kMaxChars> b0{}, b1{}, b2{};
@@ -526,11 +689,11 @@ EXPORT_FN const int32_t* crowd_parents_ptr() { return anim::kRig128.parents.data
 EXPORT_FN const uint8_t* crowd_lods_ptr() { return g_state.char_lod.data(); }
 
 EXPORT_FN const char* crowd_stats_json() {
-    char buf[256];
+    char buf[320];
     std::snprintf(buf, sizeof(buf),
-        "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
-        g_state.last_fk_us, g_state.last_ik_us, g_state.last_bones_eval,
-        g_state.last_lod0, g_state.last_lod1, g_state.last_lod2);
+        "{\"fk_us\":%.1f,\"ik_us\":%.1f,\"rag_us\":%.1f,\"ragdoll\":%d,\"bones\":%d,\"lod0\":%d,\"lod1\":%d,\"lod2\":%d}",
+        g_state.last_fk_us, g_state.last_ik_us, g_state.last_rag_us, g_state.ragdoll_active ? 1 : 0,
+        g_state.last_bones_eval, g_state.last_lod0, g_state.last_lod1, g_state.last_lod2);
     g_json_buf = buf;
     return g_json_buf.c_str();
 }

@@ -459,6 +459,112 @@ inline void solve_fabrik_crowd(
     }
 }
 
+// ── PBD / Verlet Crowd Ragdoll Physics (Zero-Branch SIMD via L01Q) ────────────
+
+struct DistConstraint {
+    uint16_t a = 0;
+    uint16_t b = 0;
+    float rest_len = 0.0f;
+};
+
+/// SoA particle buffers for crowd PBD/Verlet ragdolls: `plane[particle_idx * stride + char_idx]`.
+/// `gy` holds the per-particle terrain/floor height beneath each particle.
+struct RagdollSoA {
+    float* x  = nullptr;
+    float* y  = nullptr;
+    float* z  = nullptr;
+    float* px = nullptr;
+    float* py = nullptr;
+    float* pz = nullptr;
+    const float* gy = nullptr;
+    std::size_t stride = 0;
+};
+
+namespace detail {
+inline constexpr auto kVerletStepSoa = l01q::compile<R"(
+fn verlet_step(inp: in_rec, out: out_rec, damp: f64, g_dt2: f64, ground_damp: f64) {
+    let vx = (inp.x - inp.px) * damp;
+    let vy = (inp.y - inp.py) * damp + g_dt2;
+    let vz = (inp.z - inp.pz) * damp;
+    let nx = inp.x + vx;
+    let ny = inp.y + vy;
+    let nz = inp.z + vz;
+    let hit = ny < inp.gy;
+    out.ox  = nx;
+    out.oy  = if hit { inp.gy } else { ny };
+    out.oz  = nz;
+    out.opx = if hit { nx - vx * ground_damp } else { inp.x };
+    out.opy = if hit { inp.gy } else { inp.y };
+    out.opz = if hit { nz - vz * ground_damp } else { inp.z };
+}
+)">();
+
+inline constexpr auto kDistConstraintSoa = l01q::compile<R"(
+fn dist_constraint(inp: in_rec, out: out_rec, rest_len: f64) {
+    let d = vec3(inp.bx - inp.ax, inp.by - inp.ay, inp.bz - inp.az);
+    let dist = max(length(d), 1e-6);
+    let diff = ((dist - rest_len) * 0.5) / dist;
+    out.oax = inp.ax + d.x * diff;
+    out.oay = inp.ay + d.y * diff;
+    out.oaz = inp.az + d.z * diff;
+    out.obx = inp.bx - d.x * diff;
+    out.oby = inp.by - d.y * diff;
+    out.obz = inp.bz - d.z * diff;
+}
+)">();
+} // namespace detail
+
+/// Advances `num_chars` independent Verlet/PBD ragdolls in parallel across SIMD lanes
+/// (8-wide AVX2, 4-wide ARM64 NEON, 4-wide WASM SIMD128) with zero branches & zero allocations.
+template <typename VecT = l01q::SimdF32>
+inline void step_ragdoll_crowd(
+    const RagdollSoA& rag,
+    std::size_t num_particles,
+    std::span<const DistConstraint> constraints,
+    int num_chars,
+    float dt,
+    float gravity = -9.81f,
+    float damp = 0.992f,
+    float ground_damp = 0.45f,
+    int iterations = 4) noexcept {
+    if (num_particles == 0 || num_chars <= 0) return;
+
+    const std::size_t stride = rag.stride;
+    const double g_dt2 = static_cast<double>(gravity * dt * dt);
+
+    // 1. Branchless Verlet integration + terrain collision + tangential ground friction
+    for (std::size_t p = 0; p < num_particles; ++p) {
+        const std::size_t off = p * stride;
+        l01q::run_soa<VecT>(
+            detail::kVerletStepSoa, num_chars,
+            l01q::soa_fields(
+                l01q::soa_in<"x">(rag.x + off),   l01q::soa_in<"y">(rag.y + off),   l01q::soa_in<"z">(rag.z + off),
+                l01q::soa_in<"px">(rag.px + off), l01q::soa_in<"py">(rag.py + off), l01q::soa_in<"pz">(rag.pz + off),
+                l01q::soa_in<"gy">(rag.gy + off)),
+            l01q::soa_fields(
+                l01q::soa_out<"ox">(rag.x + off),   l01q::soa_out<"oy">(rag.y + off),   l01q::soa_out<"oz">(rag.z + off),
+                l01q::soa_out<"opx">(rag.px + off), l01q::soa_out<"opy">(rag.py + off), l01q::soa_out<"opz">(rag.pz + off)),
+            static_cast<double>(damp), g_dt2, static_cast<double>(ground_damp));
+    }
+
+    // 2. PBD distance constraint relaxation (bone lengths + torso cross-braces)
+    for (int it = 0; it < iterations; ++it) {
+        for (const auto& con : constraints) {
+            const std::size_t ao = static_cast<std::size_t>(con.a) * stride;
+            const std::size_t bo = static_cast<std::size_t>(con.b) * stride;
+            l01q::run_soa<VecT>(
+                detail::kDistConstraintSoa, num_chars,
+                l01q::soa_fields(
+                    l01q::soa_in<"ax">(rag.x + ao), l01q::soa_in<"ay">(rag.y + ao), l01q::soa_in<"az">(rag.z + ao),
+                    l01q::soa_in<"bx">(rag.x + bo), l01q::soa_in<"by">(rag.y + bo), l01q::soa_in<"bz">(rag.z + bo)),
+                l01q::soa_fields(
+                    l01q::soa_out<"oax">(rag.x + ao), l01q::soa_out<"oay">(rag.y + ao), l01q::soa_out<"oaz">(rag.z + ao),
+                    l01q::soa_out<"obx">(rag.x + bo), l01q::soa_out<"oby">(rag.y + bo), l01q::soa_out<"obz">(rag.z + bo)),
+                static_cast<double>(con.rest_len));
+        }
+    }
+}
+
 #endif // L01Q_HAS_LINALG
 
 } // namespace l01q::skel

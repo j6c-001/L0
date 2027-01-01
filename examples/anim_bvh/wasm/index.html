@@ -100,6 +100,10 @@
         <button id="btnCam">Hero Close-Up</button>
         <button id="btnKernels">L01Q Kernels</button>
       </div>
+      <div class="toggles">
+        <button id="btnBlast" style="flex:1;background:#7c2d12;border-color:#f97316;color:#ffedd5;font-weight:600">Blast Ragdolls!</button>
+        <button id="btnStand" style="display:none;flex:1;background:#1e3a5f;border-color:#38bdf8;color:#e0f2fe;font-weight:600">Stand Up</button>
+      </div>
       <div id="aimSliders" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px">
         <div class="row"><label>Aim X</label><input id="slAx" type="range" min="-80" max="80" value="0"><span id="vAx" class="val">0.0</span></div>
         <div class="row"><label>Aim Y</label><input id="slAy" type="range" min="2" max="45" value="18"><span id="vAy" class="val">1.8</span></div>
@@ -157,6 +161,19 @@
     out.oz = inp.az + n.z * len;
 }</pre>
       </div>
+      <div class="kcard">
+        <div class="khead">
+          <b>3. PBD / Verlet Crowd Ragdoll (<code>step_ragdoll_crowd</code>)</b>
+          <span id="kRagTag" class="ktag">Idle</span>
+          <a href="https://github.com/j6c-001/L01Q/blob/main/include/l01q/skeleton.h#L473" target="_blank" rel="noopener">skeleton.h &#8599;</a>
+        </div>
+        <pre><span class="kw">fn</span> <span class="fn">verlet_step</span>(inp: <span class="ty">in_rec</span>, out: <span class="ty">out_rec</span>, damp: <span class="ty">f64</span>, g_dt2: <span class="ty">f64</span>, gd: <span class="ty">f64</span>) {
+    <span class="kw">let</span> vx = (inp.x - inp.px) * damp; <span class="kw">let</span> vy = (inp.y - inp.py) * damp + g_dt2;
+    <span class="kw">let</span> vz = (inp.z - inp.pz) * damp; <span class="kw">let</span> ny = inp.y + vy;
+    <span class="kw">let</span> hit = ny &lt; inp.gy; <span class="cmt">// branchless Op::Select terrain bounce + friction</span>
+    out.oy = <span class="kw">if</span> hit { inp.gy } <span class="kw">else</span> { ny }; ...
+}</pre>
+      </div>
     </div>
     <div class="hint">Drag: Orbit &middot; Drag Orange Orb: Move Aim Target &middot; Scroll/Pinch: Zoom &middot; Shift: HUD</div>
   </div>
@@ -177,6 +194,7 @@ const slAy = document.getElementById('slAy'), vAy = document.getElementById('vAy
 const slAz = document.getElementById('slAz'), vAz = document.getElementById('vAz');
 const btnLod  = document.getElementById('btnLod'),  btnIk  = document.getElementById('btnIk');
 const btnCam  = document.getElementById('btnCam'),  btnKernels = document.getElementById('btnKernels');
+const btnBlast = document.getElementById('btnBlast'), btnStand = document.getElementById('btnStand');
 const kpanel  = document.getElementById('kpanel'),  btnCloseK  = document.getElementById('btnCloseK');
 const btnHud  = document.getElementById('btnHud'),  btnBench = document.getElementById('btnBench');
 const benchOut = document.getElementById('benchOut'), fpsBadge = document.getElementById('fpsBadge');
@@ -281,6 +299,17 @@ createCrowdAnimModule().then(M => {
   const parents = new Int32Array(128);
   for (let i = 0; i < 128; ++i) parents[i] = M.HEAP32[parPtr + i];
 
+  btnBlast.onclick = () => {
+    M._crowd_trigger_ragdoll(1, parseInt(slChars.value, 10), 11.5);
+    btnStand.style.display = 'inline-block';
+    btnBlast.textContent = 'Blast Again!';
+  };
+  btnStand.onclick = () => {
+    M._crowd_trigger_ragdoll(0, parseInt(slChars.value, 10), 0);
+    btnStand.style.display = 'none';
+    btnBlast.textContent = 'Blast Ragdolls!';
+  };
+
   btnBench.onclick = () => {
     const r = JSON.parse(M.ccall('crowd_run_benchmark', 'string', ['number'], [1024]));
     const fkSpd = (r.fk_aos_us / Math.max(1, r.fk_simd_us)).toFixed(2);
@@ -325,11 +354,12 @@ createCrowdAnimModule().then(M => {
     }
     const st = JSON.parse(M.ccall('crowd_stats_json', 'string', [], []));
     document.getElementById('stBones').textContent = st.bones.toLocaleString();
-    document.getElementById('stFk').textContent = st.fk_us.toFixed(0) + ' us';
-    document.getElementById('stIk').textContent = useIk ? (st.ik_us.toFixed(0) + ' us') : 'OFF';
-    document.getElementById('stLod').textContent = `${st.lod0}/${st.lod1}/${st.lod2}`;
+    document.getElementById('stFk').textContent = st.ragdoll ? (st.rag_us.toFixed(0) + ' us (PBD)') : (st.fk_us.toFixed(0) + ' us');
+    document.getElementById('stIk').textContent = st.ragdoll ? 'RAGDOLL' : (useIk ? (st.ik_us.toFixed(0) + ' us') : 'OFF');
+    document.getElementById('stLod').textContent = st.ragdoll ? `PBD (${st.lod2})` : `${st.lod0}/${st.lod1}/${st.lod2}`;
     document.getElementById('kFkTag').textContent = st.fk_us.toFixed(0) + ' us / frame';
-    document.getElementById('kIkTag').textContent = useIk ? (st.ik_us.toFixed(0) + ' us / frame') : 'OFF';
+    document.getElementById('kIkTag').textContent = (!st.ragdoll && useIk) ? (st.ik_us.toFixed(0) + ' us / frame') : 'OFF';
+    document.getElementById('kRagTag').textContent = st.ragdoll ? (st.rag_us.toFixed(0) + ' us / frame') : 'Standby';
 
     const W = cv.clientWidth, H = cv.clientHeight;
     ctx.fillStyle = '#0b0f17';
@@ -395,8 +425,9 @@ createCrowdAnimModule().then(M => {
       ctx.stroke();
     }
 
-    // Highlight 4-limb IK chains (exact LOD0+LOD1 count solved by WASM — never stale!)
-    const ikVis = useLod ? (st.lod0 + st.lod1) : nChars;
+    // Highlight 4-limb IK chains (exact LOD0+LOD1 count solved by WASM — skipped in ragdoll mode)
+    const ikVis = st.ragdoll ? 0 : (useLod ? (st.lod0 + st.lod1) : nChars);
+    if (!st.ragdoll) {
     ctx.strokeStyle = useIk ? '#34d399' : '#f87171';
     ctx.lineWidth = dist < 8 ? 2.8 : 1.9;
     ctx.beginPath();
@@ -491,6 +522,7 @@ createCrowdAnimModule().then(M => {
         }
       }
     }
+    } // end !st.ragdoll
 
     requestAnimationFrame(frame);
   }
